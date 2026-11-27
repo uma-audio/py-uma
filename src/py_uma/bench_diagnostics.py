@@ -15,8 +15,8 @@ from google.protobuf.message import DecodeError, Message  # type: ignore[import-
 
 from ._generated import bridge_device_pb2
 
-_pb: Any = bridge_device_pb2
-DeviceState: Any = _pb.DeviceState
+pb: Any = bridge_device_pb2  # public bridge schema for bench and wire-fixture callers
+DeviceState: Any = pb.DeviceState
 BRIDGE_DEVICE_SCHEMA = DeviceState.DESCRIPTOR.full_name
 
 

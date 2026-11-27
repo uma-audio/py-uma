@@ -1,0 +1,231 @@
+{
+  "target": "esp32s31",
+  "firmware": "v1.4.0-12-gabc1234",
+  "build_date": "Nov 15 2026 18:00:00",
+  "idf": "v6.1-1057-gf5f5412188f",
+  "stm32": {
+    "valid": true,
+    "version": "rt-audio 4d5e6f",
+    "build_date": "Nov 14 2026 09:30:00",
+    "compatible": true,
+    "protocol_version": 20,
+    "board_family": 21,
+    "uptime_ms": 22,
+    "rate_step_ppb": 23,
+    "reboots": 24,
+    "queries": 25,
+    "responses": 26,
+    "malformed": 27,
+    "updating": true
+  },
+  "power": {
+    "valid": true,
+    "age_ms": 28,
+    "supply_mv": 29,
+    "supply_nominal_v": 30,
+    "capacitor_mv": 31,
+    "amplifier": "playing",
+    "amplifier_faults": 32,
+    "amplifier_warnings": 33,
+    "amplifier_shutdowns": 34
+  },
+  "wifi": {
+    "connected": true,
+    "provisioned": true,
+    "ssid": "Café \"5G\" \\ net",
+    "ip": "10.43.1.11",
+    "pairing": true,
+    "pairing_remaining_s": 38,
+    "recoveries": 49,
+    "tx_queue": {
+      "tracked": true,
+      "pending": 39,
+      "peak": 40,
+      "buffers": 41,
+      "capacity": 42,
+      "accepted": 43,
+      "completed": 44,
+      "held": 45,
+      "refused": 46,
+      "failed": 47,
+      "resyncs": 48
+    }
+  },
+  "bluetooth": {
+    "running": true,
+    "connected": true,
+    "pairing": true,
+    "pairing_remaining_s": 50,
+    "paired": 51
+  },
+  "conductor": {
+    "running": true,
+    "beatlock_fixed": {
+      "available": true,
+      "hook": true,
+      "rx_layout": true,
+      "sent": 63,
+      "stamped": 64,
+      "received": 65,
+      "dropped": 66,
+      "invalid": 67,
+      "pair_max_us": 68
+    },
+    "volume_percent": 37,
+    "udp_port": 4010,
+    "control_port": 4011,
+    "ingress_overflow": 69
+  },
+  "sink": {
+    "submitted": 70,
+    "unaligned_drops": 71,
+    "queue_full": 72,
+    "encode_failures": 73,
+    "rate_changes": 74,
+    "flushes": 75,
+    "volume_changes": 76
+  },
+  "clock": {
+    "available": true,
+    "pulses_present": true,
+    "pulse_hz": 1000,
+    "local_clock_hz": 160000000,
+    "aligned": true,
+    "align_count": 77,
+    "missed_align_count": 78,
+    "verify_count": 79,
+    "resync_count": 80,
+    "last_resync_delta_ticks": -12,
+    "now_ns": "9007199254740993"
+  },
+  "dsp_tunnel": {
+    "port": 4002,
+    "connected": true,
+    "connections": 59,
+    "rx_bytes": 60,
+    "dropped": 61,
+    "refused": 62
+  },
+  "usb": {
+    "running": true,
+    "mounted": true,
+    "high_speed": true,
+    "audio": {
+      "streaming": true,
+      "active": true,
+      "held": true,
+      "sample_rate": 48000,
+      "packets": 52,
+      "frames": 53,
+      "overruns": 54,
+      "full_writes": 55,
+      "partial_frames": 56
+    },
+    "media_keys_sent": 57,
+    "serial": {
+      "log_dropped": 58
+    }
+  },
+  "comms": {
+    "transport": "uart",
+    "started": true,
+    "rx_frames": 81,
+    "tx_frames": 82,
+    "rx_bytes": 83,
+    "driver_errors": 84,
+    "fifo_overflows": 86,
+    "ring_overflows": 87,
+    "frame_errors": 88,
+    "parity_errors": 89,
+    "breaks": 90,
+    "crc_errors": 91,
+    "header_errors": 92,
+    "payload_errors": 93,
+    "discarded_bytes": 94,
+    "tx_ring_waits": 102,
+    "audio_drops": 95,
+    "audio_expired_drops": 96,
+    "audio_flushed": 97,
+    "control_drops": 98,
+    "unsupported_from_stm32": 101
+  },
+  "frame_pool": {
+    "allocations": 104,
+    "outstanding": 105,
+    "budget_bytes": 106,
+    "budget_refusals": 107,
+    "heap_failures": 108
+  },
+  "log": {
+    "tags": [
+      "app",
+      "comms"
+    ],
+    "levels": {
+      "app": "info",
+      "comms": "debug"
+    },
+    "dropped": 109
+  },
+  "ota": {
+    "slot": "ota_1",
+    "rolled_back": true
+  },
+  "stm32_update": {
+    "enabled": true,
+    "active": true,
+    "phase": "verifying",
+    "total": 37,
+    "last_error": -3,
+    "detail": "BadImage at Finish",
+    "bootloader": {
+      "seen": true,
+      "version": "bootloader 1a2b3c",
+      "mode": "debug",
+      "rdp_level": 1,
+      "write_protected": true,
+      "locked": true,
+      "application_valid": true,
+      "application_bootable": true,
+      "application_size": 65536,
+      "application_version": "rt-audio 4d5e6f",
+      "application_sha256": "00ff"
+    },
+    "sync": {
+      "state": "failed",
+      "error": "no embedded image",
+      "version": "rt-audio 7a8b9c",
+      "sha256": "abcd",
+      "installed": true
+    }
+  },
+  "storage": {
+    "erased": true,
+    "factory_reset": true,
+    "device_erased_for": 4365
+  },
+  "core_dump": {
+    "present": true,
+    "size": 65536,
+    "task": "cnd_playout",
+    "pc": 1107340237,
+    "elf_sha256": "a1b2c3d4"
+  },
+  "capabilities": {
+    "bluetooth_classic": true,
+    "usb_device": true,
+    "bench_hooks": true
+  },
+  "uptime_s": 3600,
+  "free_heap": 11,
+  "min_free_heap": 12,
+  "memory": {
+    "internal_free": 13,
+    "internal_min_free": 14,
+    "internal_largest_block": 15,
+    "dma_free": 16,
+    "dma_min_free": 17,
+    "dma_largest_block": 18,
+    "external_free": 19
+  }
+}
