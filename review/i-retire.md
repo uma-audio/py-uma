@@ -50,10 +50,10 @@ coordinator, verifies both SHA-256 values, and exercises `cli_unit_tests`.
 The original firmware CLI test compared the complete decoded JSON and the exact
 Debug HTTP request, using the original `full.pb`. Run the equivalent assertion
 with the installed private console and core wheels and the original firmware
-checkout before retiring the firmware test. The validation compares the exact
-request, each JSON field and the original legacy output. The original
-`full.json` supplies the strict field and type comparison. The original and
-replacement fixture bytes are compared directly.
+checkout before retiring the firmware test. The CLI check compares the exact
+request, the complete decoded JSON with types intact, and the original legacy
+stdout. It also compares both fixture files with their originals. The separate
+bench-state tests check the decoded fields and types against `full.json`.
 
 ```sh
 repo=/path/to/py-uma

@@ -10,9 +10,9 @@ from threading import Thread
 
 import py_uma
 from py_uma.bench_diagnostics import decode_state
-from validation.device_state_fixture import FIXTURES, differences
 
 FIRMWARE_REVISION = "3d26eaeaecad7ae9a33a1241ec08d3eff3357b45"
+FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "device-state"
 ADDRESS = "127.0.0.1"
 STATE_URL = f"http://{ADDRESS}:80/api/system/state"
 
@@ -25,14 +25,14 @@ def test_installed_bridge_state_prints_the_full_pinned_fixture(tmp_path: Path) -
     assert executable.is_file(), "Install the console wheel in the test environment"
     commands: list[list[str | Path]] = [[executable, ADDRESS]]
 
-    golden_json = (FIXTURES / "full.json").read_bytes()
     golden_protobuf = (FIXTURES / "full.pb").read_bytes()
+    expected_json = json.dumps(decode_state(golden_protobuf), sort_keys=True)
     if legacy := os.environ.get("UMA_LEGACY_FIRMWARE"):
         checkout = Path(legacy).resolve()
         revision = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True)
         assert revision.strip() == FIRMWARE_REVISION
         fixtures = checkout / "tools/hil/tests/fixtures/device-state"
-        assert (fixtures / "full.json").read_bytes() == golden_json
+        assert (fixtures / "full.json").read_bytes() == (FIXTURES / "full.json").read_bytes()
         assert (fixtures / "full.pb").read_bytes() == golden_protobuf
         commands.append([sys.executable, checkout / "tools/hil/bridge_state.py", ADDRESS])
 
@@ -66,9 +66,7 @@ def test_installed_bridge_state_prints_the_full_pinned_fixture(tmp_path: Path) -
                     command, cwd=tmp_path, env=env, capture_output=True, timeout=10
                 )
                 assert result.returncode == 0 and not result.stderr, result.stderr.decode()
-                actual = json.loads(result.stdout)
-                assert actual == decode_state(golden_protobuf)
-                assert differences(actual, json.loads(golden_json)) == []
+                assert json.dumps(json.loads(result.stdout), sort_keys=True) == expected_json
                 outputs.append(result.stdout)
         finally:
             proxy.shutdown()
