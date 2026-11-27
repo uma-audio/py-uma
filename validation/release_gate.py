@@ -535,7 +535,11 @@ def consumers(gate: Gate, python: Path) -> Path:
         require(success in output and not re.search(r"skipped|xfail", output),
                 f"incomplete {label}")
     build = gate.report / "consumer-native"
-    env = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "", "PYTEST_ADDOPTS": "--require-complete"}
+    env = {
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "",
+        "PYTEST_ADDOPTS": "--require-complete",
+        "PATH": os.pathsep.join((str(hil_python.parent), gate.env["PATH"])),
+    }
     make = ["make", f"HIL_PY={hil_python}", f"PY={python}", f"JOBS={gate.jobs}",
             f"INGRESS_BUILD={build}", f"CMAKE_ARGS={shlex.join(gate.cmake)}"]
     gate.run("make-test-conductor", [*make, "test-conductor"], cwd=gate.firmware, env=env,
