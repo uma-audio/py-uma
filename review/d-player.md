@@ -41,3 +41,5 @@ member and group volume, capabilities, priority, codec, settings and flush.
 
 Ruff, mypy and pytest passed on Python 3.12.3 and 3.14.10. The test runs required
 the pinned native Conductor fixture and each passed 110 tests and two subtests.
+The runtime reconciliation with F at `96db9f3` uses the same transport and verified
+discovery registry for player state and diagnostics topic grants.

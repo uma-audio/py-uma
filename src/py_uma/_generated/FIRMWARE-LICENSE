@@ -1,0 +1,23 @@
+Copyright (c) 2026 x-tech UG (haftungsbeschränkt). All rights reserved.
+
+SPDX-License-Identifier: LicenseRef-Proprietary
+
+The contents of this repository, including the firmware, its tools, tests and
+documentation (the "Software"), are proprietary and confidential to
+x-tech UG (haftungsbeschränkt). No licence or other right to the Software is
+granted, whether expressly, by implication, by estoppel or otherwise.
+
+Without the prior written permission of x-tech UG (haftungsbeschränkt), no one
+may use, copy, modify, merge, publish, distribute, sublicense, sell, reverse
+engineer or otherwise exploit the Software, in whole or in part, in source or
+binary form, except as a separate written agreement with
+x-tech UG (haftungsbeschränkt) or mandatory law permits.
+
+Source files that carry "SPDX-License-Identifier: LicenseRef-Proprietary" refer
+to this notice.
+
+This notice does not cover the Git submodules (ESP/esp-idf, ESP/conductor,
+contracts), which carry their own terms, or third-party software in this
+repository: vendored sources, dependencies fetched at build time and any file or
+directory whose notice names another copyright holder or licence keep their own
+licence.

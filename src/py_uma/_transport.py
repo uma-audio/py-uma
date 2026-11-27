@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -31,6 +33,7 @@ class GrantUpdate(_PeerUpdate):
     kind: ClassVar[Literal["grant"]] = "grant"
     status: str
     topics: int | None
+    requested_topics: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +58,7 @@ type SampleKind = Literal["debug", "monitor", "device", "log"]
 class SampleUpdate(_PeerUpdate):
     kind: SampleKind
     payload: bytes
+    received_wall_time: float
 
 
 type TransportUpdate = GrantUpdate | LivenessUpdate | StateUpdate | SampleUpdate
@@ -88,6 +92,7 @@ class AsyncTransport:
         self._client: bench.ControlClient
         self._watches: dict[tuple[str, int], _Watch] = {}
         self._generation = 0
+        self._artwork_lane = asyncio.Lock()
         self._callbacks: dict[Callable[[TransportUpdate], None], None] = {}
         self._lanes: dict[NodeId, _Lane] = {}
         self._workers: dict[asyncio.Task[CommandAck], bench._Dispatch] = {}
@@ -156,6 +161,12 @@ class AsyncTransport:
             del self._watches[key]
             self._client._unwatch_endpoint(key, generation)
 
+    def watch_generation(self, endpoint: Endpoint) -> int | None:
+        watch = self._watches.get((endpoint.host, endpoint.control_port))
+        if watch is not None and watch.endpoint == endpoint:
+            return watch.generation
+        return None
+
     def set_topics(self, endpoint: Endpoint, *, generation: int, topics: int) -> bool:
         """Change the requested mask on a current watch and retain its identity."""
         key = (endpoint.host, endpoint.control_port)
@@ -186,13 +197,15 @@ class AsyncTransport:
         if packet_type == bench._LIVENESS:
             update = LivenessUpdate(*peer, Availability(subscription.availability))
         elif packet_type == bench.SUBSCRIBE_REPLY:
-            update = GrantUpdate(*peer, subscription.last_reply, subscription.granted)
+            update = GrantUpdate(
+                *peer, subscription.last_reply, subscription.granted, subscription._sent_topics,
+            )
         elif packet_type == bench.STATE:
             state = subscription.state
             assert state is not None
             update = StateUpdate(*peer, state["sequence"], state["revision"], payload, state.get("name"))
         else:
-            update = SampleUpdate(*peer, _SAMPLE_KINDS[packet_type], payload)
+            update = SampleUpdate(*peer, _SAMPLE_KINDS[packet_type], payload, time.time())
         self._loop.call_soon_threadsafe(self._deliver, update)
 
     def _deliver(self, update: TransportUpdate) -> None:
@@ -283,8 +296,23 @@ class AsyncTransport:
 
     async def artwork(self, node_id: NodeId, endpoint: Endpoint, source: int, revision: int, size: int,
                       *, timeout: float = bench.ARTWORK_TIMEOUT) -> bytes | None:
+        if not isfinite(timeout) or timeout <= 0:
+            raise ValueError("artwork timeout must be finite and positive")
         watch = self._resolve_watch(node_id, endpoint)
-        return await asyncio.to_thread(
-            self._client.artwork, endpoint.host, endpoint.control_port, source, revision, size,
-            timeout=timeout, expected_node_id=node_id, _generation=watch.generation,
-        )
+        timeout = min(timeout, bench.ARTWORK_TIMEOUT)
+        deadline = time.monotonic() + timeout
+        cancelled = threading.Event()
+        try:
+            async with asyncio.timeout(timeout):
+                async with self._artwork_lane:
+                    if self._resolve_watch(node_id, endpoint) is not watch:
+                        raise NodeUnavailable(node_id)
+                    return await asyncio.to_thread(
+                        self._client.artwork, endpoint.host, endpoint.control_port, source, revision,
+                        size, timeout=timeout, expected_node_id=node_id, _generation=watch.generation,
+                        _deadline=deadline, _cancelled=cancelled,
+                    )
+        except TimeoutError:
+            return None
+        finally:
+            cancelled.set()
