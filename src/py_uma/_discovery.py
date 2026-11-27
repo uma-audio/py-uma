@@ -380,6 +380,13 @@ class DiscoveryRegistry:
             and watch.epoch == update.epoch
         )
 
+    def current_watch(self, node_id: NodeId) -> tuple[int, int] | None:
+        """Return the generation and epoch of the accepted route."""
+        watch = self._routes.get(node_id)
+        if watch is None or not watch.accepted or watch.epoch is None:
+            return None
+        return watch.generation, watch.epoch
+
     def _update(self, update: DiscoveryUpdate) -> None:
         if self._closed or update.node_id is None:
             return
@@ -527,7 +534,11 @@ class DiscoveryRegistry:
 
 @asynccontextmanager
 async def open_discovery(
-    config: ClientConfig, nodes: NodeDirectory, transport: DiscoveryTransport
+    config: ClientConfig,
+    nodes: NodeDirectory,
+    transport: DiscoveryTransport,
+    *,
+    attach: Callable[[DiscoveryRegistry], Callable[[], None]] | None = None,
 ) -> AsyncIterator[DiscoveryRegistry]:
     """Attach discovery to transport for the lifetime of an Uma client."""
     async with AsyncExitStack() as stack:
@@ -540,5 +551,9 @@ async def open_discovery(
 
         discovery = DiscoveryRegistry(transport, nodes)
         stack.push_async_callback(discovery.close)
+        if attach is not None:
+            # Discovery selects the route first. Projection must be attached before
+            # a browser on a borrowed event loop can produce the first State.
+            stack.callback(attach(discovery))
         await discovery.start(zeroconf, config.endpoints)
         yield discovery

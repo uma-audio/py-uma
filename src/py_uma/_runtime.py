@@ -38,6 +38,8 @@ class CommandAck:
     status: AckStatus
     revision: int | None
     application: bytes
+    watch: tuple[int, int] | None = None
+    sent_at: float | None = None
 
 
 class Transport(Protocol):
@@ -130,9 +132,15 @@ class Runtime:
 
 @asynccontextmanager
 async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncIterator[Runtime]:
-    """Open the shared Conductor transport in the client's runtime scope."""
+    """Open the shared transport and attach its event-loop consumers."""
+    from ._discovery import open_discovery
+    from ._player import PlayerControl
     from ._transport import AsyncTransport
 
     async with AsyncExitStack() as stack:
         transport = await stack.enter_async_context(AsyncTransport.open(config.installation_id))
-        yield Runtime(transport=transport)
+        player = PlayerControl(transport, nodes)
+        discovery = await stack.enter_async_context(
+            open_discovery(config, nodes, transport, attach=player.attach)
+        )
+        yield Runtime(transport=transport, discovery=discovery, player=player)

@@ -277,6 +277,8 @@ class AsyncTransport:
             request_id=reply["request_id"], status=AckStatus(status),
             revision=None if status in ("stale", "not_subscribed", "busy") else reply["revision"],
             application=reply.get("application", b""),
+            watch=dispatch.watch,
+            sent_at=dispatch.first_sent_at,
         )
 
     async def artwork(self, node_id: NodeId, endpoint: Endpoint, source: int, revision: int, size: int,

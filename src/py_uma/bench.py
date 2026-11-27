@@ -628,6 +628,8 @@ class _Dispatch:
         self._lock = threading.Lock()
         self._started = False
         self._cancelled = False
+        self.first_sent_at: float | None = None
+        self.watch: tuple[int, int] | None = None
 
     def admit(self) -> bool:
         with self._lock:
@@ -836,7 +838,11 @@ class ControlClient:
                             break
                         if _dispatch is not None and not _dispatch.admit():
                             return {"status": "cancelled"}
+                        sent_at = time.monotonic() if _dispatch is not None else None
                         if self._send(endpoint, datagram):
+                            if _dispatch is not None and not pending.attempts and subscription:
+                                _dispatch.first_sent_at = sent_at
+                                _dispatch.watch = subscription.generation, subscription.epoch
                             pending.attempts += 1
                     pending.event.wait(min(remaining, next(retries, RETRY_SCHEDULE[-1])))
                 if _generation:
@@ -1013,10 +1019,10 @@ class ControlClient:
             if header is None:
                 continue
             packet_type, sender, payload = header
+            now = time.monotonic()
             with self._lock:
                 if not self._running:
                     return
-                now = time.monotonic()
                 subscription = self._subscriptions.get(source)
                 if subscription is not None:
                     # A fresh session after offline can establish a new unknown peer at this

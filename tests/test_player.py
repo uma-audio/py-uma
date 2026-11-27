@@ -1,0 +1,499 @@
+import asyncio
+from collections.abc import Callable
+from contextlib import aclosing
+from dataclasses import FrozenInstanceError
+from math import isclose
+
+import pytest
+
+from py_uma import (
+    AckStatus,
+    Availability,
+    ChannelSelection,
+    ClockSyncMode,
+    Codec,
+    CodecSettings,
+    CommandRejected,
+    CommandUncertain,
+    GroupConvergenceError,
+    GroupMember,
+    NodeSettings,
+    NodeSnapshot,
+    PlaybackState,
+    Role,
+    SourceAction,
+    SourceCapability,
+    UmaClient,
+    Volume,
+    bench,
+)
+from validation.provider_smoke import discover_pair
+from validation.udp_group import FakeNode, open_udp_group, pb
+
+pytestmark = pytest.mark.asyncio
+
+
+async def observed(
+    client: UmaClient,
+    node: FakeNode,
+    predicate: Callable[[NodeSnapshot], bool],
+) -> NodeSnapshot:
+    async with asyncio.timeout(3), aclosing(client.watch_nodes()) as changes:
+        async for snapshots in changes:
+            for snapshot in snapshots:
+                if snapshot.node_id == node.node_id and predicate(snapshot):
+                    return snapshot
+    raise AssertionError("Uma observation stream closed")
+
+
+async def commands(node: FakeNode, count: int) -> None:
+    async with asyncio.timeout(2):
+        while len(node.commands) < count:
+            await asyncio.sleep(0.005)
+
+
+async def connect(client: UmaClient, *nodes: FakeNode) -> tuple[NodeSnapshot, ...]:
+    return tuple(
+        await asyncio.gather(
+            *(
+                client.connect(node.endpoint, expected_node_id=node.node_id, timeout=3)
+                for node in nodes
+            )
+        )
+    )
+
+
+async def pending(task: asyncio.Task, timeout: float = 0.06) -> None:
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout)
+
+
+async def test_public_discovery_and_projected_updates_are_ordered_and_immutable():
+    async with open_udp_group() as group, group.advertise() as zeroconf:
+        leader, follower = group.nodes
+        leader.node.level = 0
+        leader.node.playing = False
+        leader.sources.sources.add(
+            id=6,
+            name="Bluetooth",
+            kind=pb.SOURCE_KIND_BLUETOOTH,
+            selected=True,
+            capabilities=pb.CAPABILITY_PLAY | pb.CAPABILITY_METADATA,
+        )
+        leader.node.selected_source = 6
+        leader.playing = pb.NowPlaying(
+            source=6,
+            title="Test track",
+            duration_ms=0,
+            position_ms=0,
+            artwork=pb.Artwork(revision=0, url="http://example.invalid/cover"),
+        )
+        async with UmaClient(zeroconf=zeroconf) as client:
+            first, second = await discover_pair(client, leader.node_id, follower.node_id, timeout=5)
+            assert first.endpoint == leader.endpoint
+            assert second.endpoint == follower.endpoint
+            assert first.role is Role.STANDALONE and first.members == ()
+            assert first.leader_id == leader.node_id
+            assert first.volume == Volume(0, False)
+            assert first.playing is False
+            assert first.subscribed_to_leader is False
+            assert first.selected_source_id == 6
+            assert first.sources is not None
+            assert (
+                first.sources[0].capabilities == SourceCapability.PLAY | SourceCapability.METADATA
+            )
+            with pytest.raises(FrozenInstanceError):
+                first.sources[0].priority = 8
+            assert first.now_playing is not None
+            assert first.now_playing.state is PlaybackState.STOPPED
+            assert first.now_playing.duration_ms == first.now_playing.position_ms == 0
+            assert first.now_playing.artwork is not None
+            assert first.now_playing.artwork.revision == 0
+            assert first.now_playing.artwork.size is None
+
+            async with aclosing(client.watch_nodes()) as slow:
+                assert await anext(slow) == (first, second)
+                leader.node.name = "Renamed"
+                leader.playing = pb.NowPlaying(source=6)
+                leader.changed()
+                group.join(follower, leader)
+                latest = await observed(client, follower, lambda node: node.role is Role.FOLLOWER)
+                # A later observation of the new leader membership arrives after the
+                # earlier name and position changes. The slow consumer sees one update.
+                current = await observed(client, leader, lambda node: node.role is Role.LEADER)
+                assert await anext(slow) == (current, latest)
+                assert client.get_node(leader.node_id) is current
+                assert current.name == "Renamed"
+                assert current.now_playing is not None
+                assert current.now_playing.duration_ms is None
+                assert current.now_playing.position_ms is None
+                assert first.name != current.name
+        assert not zeroconf.zeroconf.done
+
+
+async def test_manual_connect_filters_partial_grants_and_late_state_after_loss(monkeypatch):
+    monkeypatch.setattr(bench, "STALE_AFTER", 0.12)
+    monkeypatch.setattr(bench, "OFFLINE_AFTER", 0.24)
+    monkeypatch.setattr(bench, "KEEPALIVE", 0.04)
+    async with open_udp_group() as group:
+        node = group.leader
+        node.core_topics = pb.TOPIC_GROUP
+        node.members[99] = None
+        async with UmaClient(discover=False, endpoints=[group.follower.endpoint]) as client:
+            (first,) = await connect(client, node)
+            assert first.members == (GroupMember(99),)
+            assert first.availability is Availability.ONLINE
+            assert (first.role, first.volume, first.sources, first.codec, first.settings) == (
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            await observed(client, group.follower, lambda state: state.role is Role.STANDALONE)
+            node.online = False
+            stale = await observed(
+                client, node, lambda state: state.availability is Availability.STALE
+            )
+            assert stale.members == first.members
+            lost = await observed(
+                client, node, lambda state: state.availability is Availability.OFFLINE
+            )
+            assert lost.members == first.members
+
+
+async def test_join_and_leave_converge_on_both_sides_and_repeat_without_rpc():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        leader, follower, other = group.nodes
+        await connect(client, *group.nodes)
+        with pytest.raises(ValueError, match="itself"):
+            await client.join(leader.node_id, leader.node_id)
+        assert not leader.commands
+        leader.push_state = False
+        joining = asyncio.create_task(client.join(follower.node_id, leader.node_id, timeout=2))
+        await observed(client, follower, lambda state: state.subscribed_to_leader is True)
+        await pending(joining)
+        leader.heartbeat()
+        joined = await joining
+        assert joined.node.role is Role.FOLLOWER
+        assert joined.leader is not None
+        assert joined.leader.members == (GroupMember(follower.node_id, joined.node.volume),)
+        assert follower.commands[0].join.leader.port == leader.endpoint.audio_port
+        assert await client.join(follower.node_id, leader.node_id) == joined
+        assert len(follower.commands) == 1
+        with pytest.raises(CommandRejected) as rejected:
+            await client.join(other.node_id, follower.node_id)
+        assert rejected.value.status is AckStatus.NOT_LEADER
+        assert not other.commands
+
+        leader.push_state = True
+        await client.join(other.node_id, leader.node_id)
+        left = await client.leave(follower.node_id)
+        assert left.node.role is Role.STANDALONE
+        assert left.leader is not None
+        assert [member.node_id for member in left.leader.members] == [other.node_id]
+        dissolved = await client.leave(leader.node_id)
+        assert dissolved.node.role is Role.STANDALONE
+        assert dissolved.former_member_ids == (other.node_id,)
+        assert client.get_node(other.node_id).role is Role.STANDALONE
+        assert [command.WhichOneof("kind") for command in leader.commands] == ["leave"]
+
+
+async def test_joining_another_leader_dissolves_old_group_and_preserves_unknown_ids():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        old, former_follower, new = group.nodes
+        group.join(former_follower, old)
+        old.members[42] = None
+        await connect(client, *group.nodes)
+        former_follower.push_state = False
+        joining = asyncio.create_task(client.join(old.node_id, new.node_id, timeout=2))
+        await observed(client, old, lambda state: state.subscribed_to_leader is True)
+        await observed(client, new, lambda state: state.role is Role.LEADER)
+        await pending(joining)
+        former_follower.heartbeat()
+        joined = await joining
+        assert joined.former_member_ids == (former_follower.node_id, 42)
+        assert joined.node.members == ()
+        assert client.get_node(former_follower.node_id).role is Role.STANDALONE
+        assert len(old.commands) == 1
+
+
+@pytest.mark.parametrize("leader_only", [False, True])
+async def test_join_timeout_reports_partial_topology(leader_only, monkeypatch):
+    monkeypatch.setattr(bench, "STALE_AFTER", 0.10)
+    monkeypatch.setattr(bench, "OFFLINE_AFTER", 0.20)
+    monkeypatch.setattr(bench, "KEEPALIVE", 0.03)
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        await connect(client, *group.nodes)
+
+        def partial(_):
+            follower.node.role = pb.ROLE_FOLLOWER
+            follower.node.leader_id = leader.node_id
+            follower.node.subscribed = not leader_only
+            follower.changed()
+            if leader_only:
+                leader.members[follower.node_id] = None
+                leader.changed()
+            else:
+                leader.online = False
+            return pb.ACK_STATUS_OK
+
+        follower.command_hook = partial
+        with pytest.raises(GroupConvergenceError) as exc_info:
+            await client.join(follower.node_id, leader.node_id, timeout=0.40)
+        partial_state = exc_info.value.observed
+        assert partial_state.node.subscribed_to_leader is not leader_only
+        assert partial_state.leader is not None
+        assert bool(partial_state.leader.members) is leader_only
+        assert partial_state.leader.availability is (
+            Availability.ONLINE if leader_only else Availability.OFFLINE
+        )
+        assert len(follower.commands) == 1
+
+
+async def test_join_does_not_combine_nonoverlapping_confirmations():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        await connect(client, *group.nodes)
+
+        def partial(_):
+            follower.node.role = pb.ROLE_FOLLOWER
+            follower.node.leader_id = leader.node_id
+            follower.node.subscribed = True
+            follower.changed()
+            return pb.ACK_STATUS_OK
+
+        follower.command_hook = partial
+        joining = asyncio.create_task(client.join(follower.node_id, leader.node_id, timeout=2))
+        await observed(client, follower, lambda state: state.subscribed_to_leader is True)
+        follower.node.subscribed = False
+        follower.changed()
+        await observed(client, follower, lambda state: state.subscribed_to_leader is False)
+        leader.members[follower.node_id] = follower.volume
+        leader.changed()
+        await observed(client, leader, lambda state: state.role is Role.LEADER)
+        await pending(joining)
+        follower.node.subscribed = True
+        follower.changed()
+        assert (await joining).node.subscribed_to_leader is True
+
+
+async def test_volume_requires_properties_and_wrap_safe_ack_revision():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        node = group.leader
+        node.revision = 0xFFFFFFFE
+        node.node.level = 400
+        node.node.muted = True
+        await connect(client, node)
+        node.push_state = False
+
+        def ack_ahead(command):
+            assert command.set_volume.HasField("level") and command.set_volume.level == 0
+            assert command.set_volume.HasField("muted") and not command.set_volume.muted
+            node.revision = 0
+            return pb.ACK_STATUS_OK
+
+        node.command_hook = ack_ahead
+        changing = asyncio.create_task(client.set_volume(node.node_id, level=0, muted=False))
+        await commands(node, 1)
+        # This newer State is accepted by transport, but is before the Ack's
+        # wrapped revision even though its physical values match.
+        node.node.level, node.node.muted = 0, False
+        node.revision = 0xFFFFFFFF
+        node.heartbeat()
+        await pending(changing)
+        node.node.level, node.node.muted = 400, True
+        node.revision = 0
+        node.heartbeat()  # Correct revision, wrong physical volume.
+        await pending(changing)
+        node.node.level, node.node.muted = 0, False
+        node.heartbeat()
+        assert (await changing).volume == Volume(0, False)
+        node.command_hook = None
+        node.push_state = True
+        assert (await client.set_volume(node.node_id, muted=True)).volume == Volume(0, True)
+        assert not node.commands[-1].set_volume.HasField("level")
+        assert len(node.commands) == 2
+
+
+async def test_group_volume_routes_once_and_checks_follower_physical_readback():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        leader.node.level = 10_000
+        follower.node.level = 20_000
+        follower.node.muted = True
+        group.join(follower, leader)
+        await connect(client, *group.nodes)
+        follower.push_state = False
+        scaling = asyncio.create_task(client.set_group_volume(follower.node_id, 0.6))
+        await commands(leader, 1)
+        await pending(scaling)
+        follower.heartbeat()
+        scaled = await scaling
+        assert scaled.volume == Volume(19660 / 65535, False)
+        assert client.get_node(follower.node_id).volume == Volume(39321 / 65535, True)
+        assert leader.commands[0].set_group_volume.level == 39321
+        assert not follower.commands
+
+        follower.push_state = True
+        floor = await client.set_group_volume(leader.node_id, 0)
+        assert floor.members is not None and floor.members[0].volume is not None
+        assert isclose(floor.members[0].volume.level, 1 / 256, abs_tol=1 / 65535)
+        assert floor.members[0].volume.muted
+        assert len(leader.commands) == 2
+
+
+async def test_queued_flush_needs_same_revision_heartbeat_after_its_first_send():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        node = group.leader
+        await connect(client, node)
+        node.push_state = node.push_ack = False
+        first = asyncio.create_task(client.flush(node.node_id))
+        await commands(node, 1)
+        second = asyncio.create_task(client.flush(node.node_id))
+        await asyncio.sleep(0)
+        node.heartbeat()
+        node.push_ack = True
+        node.send_ack()
+        assert (await first).role is Role.STANDALONE
+        await commands(node, 2)
+        await pending(second)
+        node.heartbeat()
+        assert (await second).role is Role.STANDALONE
+        assert node.revision == 0
+
+
+async def test_new_epoch_cannot_satisfy_old_ack_readback(monkeypatch):
+    monkeypatch.setattr(bench, "KEEPALIVE", 0.04)
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        node = group.leader
+        await connect(client, node)
+        node.push_state = False
+        flushing = asyncio.create_task(client.flush(node.node_id, timeout=0.5))
+        await commands(node, 1)
+        await pending(flushing)
+        node.reboot()
+        node.node.name = "Rebooted"
+        node.push_state = True
+        await observed(client, node, lambda state: state.name == "Rebooted")
+        with pytest.raises(CommandUncertain) as result:
+            await flushing
+        assert result.value.status is AckStatus.OK
+        assert len(node.commands) == 1
+
+
+async def test_source_capabilities_and_forwarded_confirmation_use_leader_track():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        leader.sources.sources.add(
+            id=2,
+            priority=9,
+            capabilities=(pb.CAPABILITY_PLAY | pb.CAPABILITY_PAUSE | pb.CAPABILITY_NEXT),
+        )
+        # A source can remain the current playback target after losing selection.
+        leader.playing = pb.NowPlaying(source=2, title="First track", position_ms=0)
+        group.join(follower, leader)
+        await connect(client, *group.nodes)
+        with pytest.raises(CommandRejected) as rejected:
+            await client.source_action(follower.node_id, SourceAction.PREVIOUS)
+        assert rejected.value.status is AckStatus.NOT_SUPPORTED
+        assert not follower.commands and not leader.commands
+
+        played = await client.source_action(follower.node_id, SourceAction.PLAY)
+        assert played.node_id == leader.node_id
+        assert played.now_playing.state is PlaybackState.PLAYING
+        assert not leader.commands
+        skipped = await client.source_action(follower.node_id, SourceAction.NEXT)
+        assert skipped.now_playing.title == "Next track"
+
+        follower.command_hook = lambda _: pb.ACK_STATUS_FORWARDED
+        next_track = asyncio.create_task(
+            client.source_action(follower.node_id, SourceAction.NEXT, timeout=0.22)
+        )
+        await commands(follower, 3)
+        leader.playing.position_ms = 123
+        leader.heartbeat()
+        with pytest.raises(CommandUncertain) as unconfirmed:
+            await next_track
+        assert unconfirmed.value.status is AckStatus.FORWARDED
+
+        paused = await client.source_action(leader.node_id, SourceAction.PAUSE)
+        assert paused.now_playing.state is PlaybackState.PAUSED
+        assert len(leader.commands) == 1
+
+
+async def test_forwarded_skip_does_not_use_track_change_before_dispatch():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        leader.sources.sources.add(id=2, capabilities=pb.CAPABILITY_NEXT)
+        leader.playing = pb.NowPlaying(source=2, title="First track")
+        group.join(follower, leader)
+        await connect(client, *group.nodes)
+
+        follower.push_ack = False
+
+        def hook(command):
+            if command.WhichOneof("kind") == "set_volume":
+                return None
+            return pb.ACK_STATUS_FORWARDED
+
+        follower.command_hook = hook
+        volume = asyncio.create_task(client.set_volume(follower.node_id, muted=True))
+        await commands(follower, 1)
+        skip = asyncio.create_task(client.source_action(follower.node_id, SourceAction.NEXT))
+        await asyncio.sleep(0)
+        leader.playing.title = "External track"
+        leader.changed()
+        await observed(client, leader, lambda node: node.now_playing.title == "External track")
+        follower.push_ack = True
+        follower.send_ack()
+        await volume
+        await commands(follower, 2)
+        leader.heartbeat()
+        await pending(skip)
+        leader.playing.title = "Next track"
+        leader.changed()
+        assert (await skip).now_playing.title == "Next track"
+
+
+async def test_priority_flush_codec_settings_and_wire_refusals():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        leader.sources.sources.add(id=3, name="Input", priority=10)
+        group.join(follower, leader)
+        await connect(client, *group.nodes)
+        priority = await client.set_source_priority(leader.node_id, 3, 0)
+        assert priority.sources[0].priority == 0
+        with pytest.raises(CommandRejected) as missing:
+            await client.set_source_priority(leader.node_id, 77, 0)
+        assert missing.value.status is AckStatus.UNKNOWN_SOURCE
+
+        with pytest.raises(CommandRejected) as rejected:
+            await client.flush(follower.node_id)
+        assert rejected.value.status is AckStatus.NOT_LEADER
+        assert (await client.flush(leader.node_id)).node_id == leader.node_id
+
+        requested = CodecSettings(Codec.OPUS, 128, 0, 0, False)
+        configured = await client.set_codec(leader.node_id, requested)
+        assert configured.codec == requested
+        assert configured.stream_codec is Codec.OPUS
+        switched = await client.set_codec(leader.node_id, CodecSettings(Codec.FLAC))
+        assert switched.codec == CodecSettings(Codec.FLAC, 128, 0, 0, False)
+
+        settings = NodeSettings(125, ChannelSelection.MONO, ClockSyncMode.BEATLOCK_FIXED)
+        saved = await client.set_settings(leader.node_id, settings)
+        assert saved.settings == settings
+        command = leader.commands[-1].set_settings
+        assert command.HasField("channel_selection") and command.channel_selection == 0
+        assert command.HasField("latency_ms") and command.latency_ms == 125
+        assert leader.node.clock_sync_mode == pb.CLOCK_SYNC_MODE_BEATLOCK_FLOAT
+        assert saved.settings.clock_sync is ClockSyncMode.BEATLOCK_FIXED
+
+        leader.node.sink_channels = 2
+        leader.changed()
+        with pytest.raises(CommandRejected) as stereo:
+            await client.set_settings(
+                leader.node_id, NodeSettings(channel_selection=ChannelSelection.LEFT)
+            )
+        assert stereo.value.status is AckStatus.NOT_SUPPORTED
