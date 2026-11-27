@@ -65,10 +65,19 @@ directories. Pass the pinned native dependency directories via
 `VALIDATION_CMAKE_ARGS` using `-DFETCHCONTENT_SOURCE_DIR_<NAME>=<dir>`.
 Firmware's `tools/build/fetch_sources.py unpack --cache DIR --into DIR`
 fetches and expands the pinned sources and prints those definitions. For
-consumer runs, initialize a dedicated writable `VALIDATION_PRE_COMMIT_HOME`
-using the same image and UID with
-`python3.12 pre-commit.pyz install-hooks` from the Conductor checkout during
-dependency setup. This setup step prepares tools without starting tests.
+consumer runs, set `VALIDATION_PRE_COMMIT_HOME` to a dedicated absolute path
+and preload the hooks from a full Conductor clone using the same image and UID.
+The preload fetches dependencies without starting tests.
+
+```sh
+mkdir -p "$VALIDATION_PRE_COMMIT_HOME"
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$CONDUCTOR_SOURCE,dst=/conductor,readonly" \
+  --mount "type=bind,src=$VALIDATION_PRE_COMMIT_HOME,dst=$VALIDATION_PRE_COMMIT_HOME" \
+  --env HOME=/tmp --env "PRE_COMMIT_HOME=$VALIDATION_PRE_COMMIT_HOME" \
+  --workdir /conductor "${VALIDATION_IMAGE:-py-uma-validation:3.12.3-3.14.10}" \
+  /usr/bin/python3.12 pre-commit.pyz install-hooks
+```
 
 ## Physical qualification
 

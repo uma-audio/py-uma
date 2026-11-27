@@ -364,6 +364,9 @@ def names_digest(selection: set[str]) -> str:
 
 def native_tests(gate: Gate, build: Path) -> None:
     conductor = build / "conductor"
+    # A CTest listing rewrites LastTest.log. Capture the executed report first.
+    log = (conductor / "Testing/Temporary/LastTest.log").read_text()
+    (gate.report / "ctest-run.log").write_text(log)
     selection = json.loads(gate.run("ctest-selection", [
         "ctest", "--test-dir", conductor, "--show-only=json-v1"
     ]))["tests"]
@@ -371,7 +374,6 @@ def native_tests(gate: Gate, build: Path) -> None:
     require(len(selection) == len(names) == 600 and names_digest(names) ==
             "92c88ccff4fd3a405d05e639e782bd2087d62e4d623f0fff1a8b60b8c74fe540",
             "Conductor CTest selection differs from A's 600 cases")
-    log = (conductor / "Testing/Temporary/LastTest.log").read_text()
     native_fixture = build / "conductor/tests/conductor_control_fixture"
     require(native_fixture.is_file(), "integrated Conductor native endpoint missing")
     require(len(re.findall(r"^Test (?:Passed\.|Pass Reason:)$", log, re.M)) == 600
