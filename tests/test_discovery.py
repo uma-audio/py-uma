@@ -12,6 +12,7 @@ from py_uma import Availability, Endpoint, NodeUnavailable
 from py_uma import _discovery as discovery
 from py_uma._nodes import NodeDirectory
 from py_uma._runtime import ClientConfig
+from validation.network_isolation import require_isolated_network
 
 _SERVICE_TYPE = "_conductor._udp.local."
 _CTL = {b"id": b"00000000000000a1", b"cv": b"1", b"ctl": b"4055", b"v": b"2"}
@@ -561,6 +562,7 @@ async def test_owned_zeroconf_is_closed_on_success_and_startup_failure(monkeypat
 @pytest.mark.parametrize("host_kind", ["plain", "async", "foreign"])
 @pytest.mark.asyncio
 async def test_application_owned_zeroconf_keeps_other_browser(host_kind):
+    require_isolated_network()
     # Start a threaded host only in the foreign case, with its own asyncio loop.
     if host_kind == "foreign":
         host = await asyncio.to_thread(

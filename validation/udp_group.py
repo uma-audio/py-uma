@@ -11,6 +11,7 @@ from zeroconf import IPVersion, ServiceInfo
 from zeroconf.asyncio import AsyncZeroconf
 
 from py_uma import Endpoint, NodeId, bench
+from validation.network_isolation import require_isolated_network
 
 pb = bench.pb
 _HOST = "127.0.0.1"
@@ -328,6 +329,7 @@ class UdpGroup:
     @asynccontextmanager
     async def advertise(self) -> AsyncIterator[AsyncZeroconf]:
         """Advertise the peers and provide a separate borrowed browser connection."""
+        require_isolated_network()
         async with (
             AsyncZeroconf(interfaces=[_HOST], ip_version=IPVersion.V4Only) as publisher,
             AsyncZeroconf(interfaces=[_HOST], ip_version=IPVersion.V4Only) as browser,
