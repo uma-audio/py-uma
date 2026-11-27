@@ -225,10 +225,12 @@ class AsyncTransport:
                 })
 
     async def command(self, node_id: NodeId, endpoint: Endpoint, request: tuple[int, bytes], *,
-                      timeout: float) -> CommandAck:
+                      timeout: float, expected_watch: tuple[int, int] | None = None) -> CommandAck:
         if not isfinite(timeout) or timeout <= 0:
             raise ValueError("command timeout must be finite and positive")
         watch = self._resolve_watch(node_id, endpoint)
+        if expected_watch is not None and expected_watch[0] != watch.generation:
+            raise NodeUnavailable(node_id)
         lane = self._lanes.setdefault(node_id, _Lane())
         lane.callers += 1
         try:
@@ -236,7 +238,7 @@ class AsyncTransport:
         except BaseException:
             self._release_lane(node_id, lane)
             raise
-        dispatch = bench._Dispatch()
+        dispatch = bench._Dispatch(expected_watch)
         worker = asyncio.create_task(self._command(node_id, watch, request, timeout, dispatch))
         self._workers[worker] = dispatch
         worker.add_done_callback(lambda done: self._finished(node_id, lane, done))

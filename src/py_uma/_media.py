@@ -40,6 +40,12 @@ class _Submission:
     confirming_watch: _Watch | None
 
 
+@dataclass(frozen=True, slots=True)
+class _OwnedMusic:
+    operation: MediaOperation
+    watch: _Watch | None
+
+
 def _key(operation: MediaOperation) -> _OperationKey:
     return operation.node_id, operation.operation_id
 
@@ -55,8 +61,8 @@ class DeviceMedia:
         self._nodes = nodes
         self._current_watch = current_watch
         self._pending: dict[_OperationKey, _Submission] = {}
-        self._music: dict[NodeId, MediaOperation] = {}
-        self._selected: dict[NodeId, MediaOperation] = {}
+        self._music: dict[NodeId, _OwnedMusic] = {}
+        self._selected: dict[NodeId, _OwnedMusic] = {}
         self._claimed: set[_Claim] = set()
         self._released = asyncio.Event()
 
@@ -95,15 +101,18 @@ class DeviceMedia:
             self._released = asyncio.Event()
 
     def _previous(self, node_id: NodeId, acceptor: NodeId) -> tuple[MediaOperation, ...]:
-        selected = self._selected.get(node_id)
-        physical = self._music.get(acceptor)
+        tracked = tuple(
+            owner.operation
+            for owner in (self._selected.get(node_id), self._music.get(acceptor))
+            if owner is not None
+        )
         pending = (
             op
             for pending in self._pending.values()
             if (op := pending.operation).kind is MediaKind.MUSIC
             and (pending.selected == node_id or op.node_id == acceptor)
         )
-        return tuple(dict.fromkeys(op for op in (selected, physical, *pending) if op is not None))
+        return tuple(dict.fromkeys((*tracked, *pending)))
 
     def _current(self, observation: NodeObservation | None) -> bool:
         return (
@@ -179,6 +188,7 @@ class DeviceMedia:
                                     break
                                 await self._retire_music(
                                     previous,
+                                    selected=node_id,
                                     replacement_node=acceptor,
                                     deadline=deadline,
                                 )
@@ -259,24 +269,43 @@ class DeviceMedia:
             return True, None
         return False, None
 
+    def _ownership(self, operation: MediaOperation, selected: NodeId) -> _Watch | None:
+        pending = self._pending.get(_key(operation))
+        if pending is not None:
+            if pending.operation.kind is MediaKind.MUSIC:
+                return pending.confirming_watch
+            return None
+        for owner in (self._selected.get(selected), self._music.get(operation.node_id)):
+            if owner is not None and owner.operation == operation:
+                return owner.watch
+        return None
+
     async def _retire_music(
-        self, operation: MediaOperation, *, replacement_node: NodeId, deadline: float
+        self,
+        operation: MediaOperation,
+        *,
+        selected: NodeId,
+        replacement_node: NodeId,
+        deadline: float,
     ) -> None:
-        evidence = self._pending.get(_key(operation))
-        if evidence is not None and (
-            evidence.operation.kind is not MediaKind.MUSIC or not self._can_confirm(evidence)
-        ):
+        watch = self._ownership(operation, selected)
+        try:
+            if self._same_watch(operation.node_id, watch):
+                await self._stop(operation, deadline, watch=watch)
+                return
             if replacement_node == operation.node_id:
                 # The firmware checks its own music slot before accepting the new ID.
                 return
-            raise self._unconfirmed(operation, CommandUncertain(operation.node_id))
-        try:
-            await self._stop(operation, deadline, evidence=evidence)
+            status = await self._read(operation, deadline)
+            if not status.state.terminal:
+                raise self._unconfirmed(operation, CommandUncertain(operation.node_id))
         except CommandRejected as error:
             if not self._missing(error):
                 raise
-            # Active workers keep their history entries on their accepting speaker.
-            self._forget(operation)
+        except (UnknownNode, NodeUnavailable) as error:
+            raise self._unconfirmed(operation, CommandUncertain(operation.node_id)) from error
+        # Active workers keep their history entries on their accepting speaker.
+        self._forget(operation)
 
     async def announce(
         self,
@@ -327,13 +356,14 @@ class DeviceMedia:
         operation = submission.operation
         key = _key(operation)
         previous = self._pending.get(key)
+        watch = self._current_watch(operation.node_id)
         if previous is None:
             self._pending[key] = submission
             try:
                 # Allow time for a readback if the submit Ack is lost.
                 now = asyncio.get_running_loop().time()
                 dispatch_deadline = deadline - min(1.0, (deadline - now) / 2)
-                status = await self._wire(operation, arguments, dispatch_deadline)
+                status = await self._wire(operation, arguments, dispatch_deadline, watch=watch)
             except CommandUncertain as error:
                 status = await self._confirm_submission(submission, submission, error, deadline)
             except (CommandRejected, NodeUnavailable, UnknownNode):
@@ -348,15 +378,16 @@ class DeviceMedia:
             if status.state.terminal:
                 self._forget(operation)
             else:
-                self._music[operation.node_id] = operation
-                self._selected[submission.selected] = operation
+                owner = _OwnedMusic(
+                    operation,
+                    watch if self._same_watch(operation.node_id, watch) else None,
+                )
+                self._music[operation.node_id] = owner
+                self._selected[submission.selected] = owner
 
-    def _can_confirm(self, submission: _Submission) -> bool:
+    def _same_watch(self, node_id: NodeId, watch: _Watch | None) -> bool:
         # An ID can belong to another operation after the speaker reboots.
-        return (
-            submission.confirming_watch is not None
-            and submission.confirming_watch == self._current_watch(submission.operation.node_id)
-        )
+        return watch is not None and watch == self._current_watch(node_id)
 
     async def _confirm_submission(
         self,
@@ -365,9 +396,18 @@ class DeviceMedia:
         uncertainty: CommandUncertain,
         deadline: float,
     ) -> MediaStatus:
-        attributable = self._can_confirm(original) and original.signature == submitted.signature
-        status = await self._recover(original.operation, uncertainty, deadline)
-        if not attributable or not self._can_confirm(original):
+        node_id = original.operation.node_id
+        watch = original.confirming_watch
+        attributable = (
+            self._same_watch(node_id, watch) and original.signature == submitted.signature
+        )
+        status = await self._recover(
+            original.operation,
+            uncertainty,
+            deadline,
+            watch=watch if attributable else None,
+        )
+        if not attributable or not self._same_watch(node_id, watch):
             raise self._unconfirmed(submitted.operation, uncertainty)
         return status
 
@@ -382,25 +422,35 @@ class DeviceMedia:
         )
 
     async def _recover(
-        self, operation: MediaOperation, uncertainty: CommandUncertain, deadline: float
+        self,
+        operation: MediaOperation,
+        uncertainty: CommandUncertain,
+        deadline: float,
+        *,
+        watch: _Watch | None = None,
     ) -> MediaStatus:
         try:
-            return await self._read(operation, deadline)
+            return await self._read(operation, deadline, watch=watch)
         except UmaError as error:
             raise uncertainty from error
 
     def _forget(self, operation: MediaOperation) -> None:
         key = _key(operation)
         current = self._music.get(operation.node_id)
-        if current is not None and _key(current) == key:
+        if current is not None and _key(current.operation) == key:
             del self._music[operation.node_id]
         for selected, previous in tuple(self._selected.items()):
-            if _key(previous) == key:
+            if _key(previous.operation) == key:
                 del self._selected[selected]
         self._pending.pop(key, None)
 
     async def _wire(
-        self, operation: MediaOperation, arguments: tuple[int, bytes], deadline: float
+        self,
+        operation: MediaOperation,
+        arguments: tuple[int, bytes],
+        deadline: float,
+        *,
+        watch: _Watch | None = None,
     ) -> MediaStatus:
         node_id = operation.node_id
         endpoint = self._nodes.resolve(node_id)
@@ -409,7 +459,13 @@ class DeviceMedia:
             if remaining <= 0:
                 raise TimeoutError
             async with asyncio.timeout_at(deadline):
-                ack = await self._transport.command(node_id, endpoint, arguments, timeout=remaining)
+                ack = await self._transport.command(
+                    node_id,
+                    endpoint,
+                    arguments,
+                    timeout=remaining,
+                    expected_watch=watch,
+                )
         except TimeoutError:
             raise CommandUncertain(node_id, operation=operation) from None
         except CommandUncertain as error:
@@ -456,11 +512,13 @@ class DeviceMedia:
     def _missing(error: CommandRejected) -> bool:
         return error.status is AckStatus.FAILED and error.device_error == 261
 
-    async def _read(self, operation: MediaOperation, deadline: float) -> MediaStatus:
+    async def _read(
+        self, operation: MediaOperation, deadline: float, *, watch: _Watch | None = None
+    ) -> MediaStatus:
         arguments = media_command("media-status", operation=operation.operation_id)
         while True:
             try:
-                return await self._wire(operation, arguments, deadline)
+                return await self._wire(operation, arguments, deadline, watch=watch)
             except CommandRejected as error:
                 if error.status not in _TRANSIENT_ACKS or self._remaining(deadline) <= 0:
                     raise
@@ -488,8 +546,8 @@ class DeviceMedia:
         except TimeoutError:
             raise CommandUncertain(operation.node_id, operation=operation) from None
 
-    def _check_stop_evidence(self, operation: MediaOperation, evidence: _Submission | None) -> None:
-        if evidence is not None and not self._can_confirm(evidence):
+    def _check_stop_evidence(self, operation: MediaOperation, watch: _Watch | None) -> None:
+        if watch is not None and not self._same_watch(operation.node_id, watch):
             raise self._unconfirmed(operation, CommandUncertain(operation.node_id))
 
     async def _stop(
@@ -497,18 +555,18 @@ class DeviceMedia:
         operation: MediaOperation,
         deadline: float,
         *,
-        evidence: _Submission | None = None,
+        watch: _Watch | None = None,
     ) -> MediaStatus:
         arguments = media_command("media-stop", operation=operation.operation_id)
         while True:
-            self._check_stop_evidence(operation, evidence)
+            self._check_stop_evidence(operation, watch)
             try:
                 now = asyncio.get_running_loop().time()
                 dispatch_deadline = deadline - min(1.0, (deadline - now) / 2)
-                status = await self._wire(operation, arguments, dispatch_deadline)
+                status = await self._wire(operation, arguments, dispatch_deadline, watch=watch)
                 break
             except CommandUncertain as error:
-                status = await self._recover(operation, error, deadline)
+                status = await self._recover(operation, error, deadline, watch=watch)
                 break
             except CommandRejected as error:
                 if error.status not in _TRANSIENT_ACKS or self._remaining(deadline) <= 0:
@@ -522,9 +580,9 @@ class DeviceMedia:
             if remaining <= 0:
                 raise CommandUncertain(operation.node_id, operation=operation)
             await asyncio.sleep(min(_POLL_INTERVAL, remaining))
-            self._check_stop_evidence(operation, evidence)
-            status = await self._read(operation, deadline)
-        self._check_stop_evidence(operation, evidence)
+            self._check_stop_evidence(operation, watch)
+            status = await self._read(operation, deadline, watch=watch)
+        self._check_stop_evidence(operation, watch)
         self._forget(operation)
         return status
 

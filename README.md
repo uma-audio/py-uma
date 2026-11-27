@@ -97,9 +97,10 @@ completed entries first. A reboot clears the history.
 finished, cancelled or failed. Position is a count of 48 kHz frames. Failed
 playback can include an error string. Use `pause_music` and `resume_music` for
 music, and `stop_media` for either kind. Stopping waits for a terminal
-readback. Replacing music in the same client stops its tracked music before
-sending another start. After creating a new client, use the saved handle to
-confirm the previous stop before submitting a replacement.
+readback. The client automatically stops tracked music before starting a
+replacement when it can still verify the original acceptance. After a new
+control session or a new client, use the saved handle to check the previous
+operation and confirm any necessary stop before submitting a replacement.
 
 `CommandRejected` carries the wire Ack status, device error and associated
 operation for definitive refusals. An unknown or evicted media ID is a failed

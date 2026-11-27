@@ -494,3 +494,51 @@ async def test_async_transport_on_native_endpoint():
     finally:
         fixture.stdin.close()
         assert await asyncio.wait_for(fixture.wait(), 5) == 0
+
+
+@pytest.mark.asyncio
+async def test_watch_bound_command_cannot_dispatch_after_peer_epoch_changes():
+    class Executor(ThreadPoolExecutor):
+        submissions = 0
+
+        def submit(self, fn, /, *args, **kwargs):
+            self.submissions += 1
+            return super().submit(fn, *args, **kwargs)
+
+    loop = asyncio.get_running_loop()
+    executor = Executor(max_workers=1)
+    loop.set_default_executor(executor)
+    async with AsyncTransport.open(CLIENT_ID) as transport:
+        with Peer() as peer:
+            updates = Updates(transport)
+            generation, subscription, address = await watch(transport, updates, peer)
+            original = next(update for update in updates.history if isinstance(update, GrantUpdate))
+            release = threading.Event()
+            busy = loop.run_in_executor(None, release.wait, 3)
+            count = executor.submissions
+            queued = asyncio.create_task(transport.command(
+                peer.node_id, peer.endpoint, bench.command_application(b"watch-bound"),
+                timeout=1, expected_watch=(generation, original.epoch),
+            ))
+            try:
+                async with asyncio.timeout(1):
+                    while executor.submissions == count:
+                        await asyncio.sleep(0)
+                peer.send(address, bench.SUBSCRIBE_REPLY, pb.SubscribeReply(
+                    status=pb.SUBSCRIBE_STATUS_COOKIE_REQUIRED,
+                    session=subscription.session, cookie=22,
+                ))
+                recovery, _ = await peer.subscribe()
+                assert recovery.cookie == 22
+                peer.accept(address, recovery.session, cookie=22)
+                updated = await updates.next(
+                    GrantUpdate, lambda update: update.status == "accepted" and update.epoch > original.epoch,
+                )
+                assert updated.generation == generation
+            finally:
+                release.set()
+                await busy
+            with pytest.raises(NodeUnavailable):
+                await queued
+            with pytest.raises(TimeoutError):
+                await peer.receive(bench.COMMAND, timeout=0.15)

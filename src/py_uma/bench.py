@@ -635,7 +635,8 @@ class _Rpc:
 class _Dispatch:
     """Decide whether cancellation or the worker reaches the first send."""
 
-    def __init__(self) -> None:
+    def __init__(self, expected_watch: tuple[int, int] | None = None) -> None:
+        self.expected_watch = expected_watch
         self._lock = threading.Lock()
         self._started = False
         self._cancelled = False
@@ -847,8 +848,17 @@ class ControlClient:
                         if remaining <= 0:
                             status = "timeout"
                             break
-                        if _dispatch is not None and not _dispatch.admit():
-                            return {"status": "cancelled"}
+                        if _dispatch is not None:
+                            expected_watch = _dispatch.expected_watch
+                            if expected_watch is not None and (
+                                subscription is None
+                                or self._subscriptions.get(endpoint) is not subscription
+                                or (subscription.generation, subscription.epoch) != expected_watch
+                            ):
+                                status = "unavailable"
+                                break
+                            if not _dispatch.admit():
+                                return {"status": "cancelled"}
                         sent_at = time.monotonic() if _dispatch is not None else None
                         if self._send(endpoint, datagram):
                             if _dispatch is not None and not pending.attempts and subscription:

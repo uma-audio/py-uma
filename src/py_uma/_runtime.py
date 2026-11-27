@@ -50,6 +50,7 @@ class Transport(Protocol):
         request: tuple[int, bytes],
         *,
         timeout: float,
+        expected_watch: tuple[int, int] | None = None,
     ) -> CommandAck: ...
 
 

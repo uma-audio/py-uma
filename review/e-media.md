@@ -36,8 +36,12 @@ acceptor. If a readback could refer to a different submission, the caller gets
 uncertainty with the original acceptor and ID. A readback after a lost submit Ack
 can confirm a new caller ID only if the same watch observed it absent before
 submission. Historical signatures cannot distinguish an evicted ID from its
-reuse. An unconfirmed operation never supplies evidence for stopping unrelated
-media during automatic replacement.
+reuse. Automatic replacement requires the original accepting watch for both
+acknowledged and uncertain operations. The transport checks that watch under
+the send lock, including after queueing. After ownership is lost, a same-peer
+start relies on the firmware's music-slot check. A move to a different peer
+requires terminal or absent history at the original acceptor. Explicit control
+through a saved handle still addresses the original physical ID.
 
 `tests/test_provider_scenario.py` uses the two-speaker DNS-SD and UDP fixture
 with the production `UmaClient` context and `validation.provider_smoke`. It

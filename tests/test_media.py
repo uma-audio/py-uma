@@ -365,7 +365,7 @@ async def test_unresolved_start_is_never_replayed_and_blocks_replacement_until_c
 
 
 @pytest.mark.asyncio
-async def test_replacements_serialize_across_aliases_and_use_original_acceptor_after_rebind():
+async def test_explicit_stop_after_reconnect_and_concurrent_replacements_across_aliases():
     async with lan() as (client, first, second, network):
         first.leader_id = second.node_id
         first.publish()
@@ -377,6 +377,12 @@ async def test_replacements_serialize_across_aliases_and_use_original_acceptor_a
                     break
         old = await client.play_music(first.node_id, URL, operation_id="old")
         reconnected = await network.add(second.node_id, board=second.board)
+
+        with pytest.raises(CommandRejected) as active:
+            await client.play_music(first.node_id, URL, operation_id="occupied")
+        assert active.value.device_error == 259
+        assert ("media_stop", "old") not in reconnected.board.executions
+        assert (await client.stop_media(old)).state is MediaState.CANCELLED
 
         def check_preceding_stop(peer, action):
             if action == "play_music":
@@ -783,3 +789,28 @@ async def test_authoritatively_evicted_music_is_not_stopped_after_id_reuse():
         assert replacement.node_id == first.node_id
         assert ("media_stop", "reused") not in first.board.executions
         assert first.board.history["reused"].state == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_rebooted_watch_cannot_stop_a_reused_previously_acknowledged_id():
+    async with lan() as (client, first, second, network):
+        original = await client.play_music(first.node_id, URL, operation_id="reuse")
+        history = MediaBoard()
+        history.history["reuse"] = Operation("play_announcement", CLIP, 75)
+        rebound = await network.add(first.node_id, board=history)
+
+        rebound.leader_id = second.node_id
+        rebound.publish()
+        await wait_node(client, rebound.node_id, lambda node: node.role is Role.FOLLOWER)
+        with pytest.raises(CommandUncertain) as cross_peer:
+            await client.play_music(first.node_id, URL, operation_id="different-room")
+        assert cross_peer.value.operation == original
+        assert second.board.starts == []
+
+        rebound.leader_id = rebound.node_id
+        rebound.publish()
+        await wait_node(client, rebound.node_id, lambda node: node.role is Role.STANDALONE)
+        new = await client.play_music(first.node_id, URL, operation_id="same-room")
+        assert new.node_id == original.node_id
+        assert ("media_stop", "reuse") not in history.executions
+        assert history.history["reuse"].state != "cancelled"
