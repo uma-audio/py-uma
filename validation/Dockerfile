@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iproute2 procps binutils-arm-none-eabi libpipewire-0.3-dev libavahi-client-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=python314 . /opt/python314/
-RUN ln -s /opt/python314/bin/python3.14 /usr/local/bin/python3.14 && \
+RUN ln -sf /usr/bin/python3.12 /usr/bin/python3 && \
+    ln -s /opt/python314/bin/python3.14 /usr/local/bin/python3.14 && \
     test "$(python3.12 --version)" = 'Python 3.12.3' && \
     test "$(python3.14 --version)" = 'Python 3.14.10'

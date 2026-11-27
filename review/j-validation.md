@@ -11,6 +11,10 @@ The nonphysical phases run as your UID in a Docker container with
 `--network none`. Both controller and simulated speakers use the same
 loopback-only namespace. The advertising test fixtures refuse any namespace
 with an interface other than loopback, including during a direct pytest run.
+An independent DNS-SD check resolved a nonce-tagged service in the isolated
+namespace. The observer there captured 11 matching UDP/5353 packets, and
+the simultaneous passive host observer captured zero. The direct host
+advertising fixture refused before constructing Zeroconf.
 
 ## Prepare the inputs
 
