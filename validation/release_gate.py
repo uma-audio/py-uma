@@ -205,7 +205,10 @@ class Gate:
                  "assert all(pathlib.Path(importlib.import_module(m).__file__).resolve()"
                  ".is_relative_to(pathlib.Path(sys.prefix).resolve()) for m in sys.argv[1:]); "
                  "print(sys.prefix, sys.argv[1:])", *modules])
-        env = {"UMA_LEGACY_FIRMWARE": str(self.legacy)}
+        env = {
+            "UMA_LEGACY_FIRMWARE": str(self.legacy),
+            "PATH": os.pathsep.join((str(python.parent), self.env["PATH"])),
+        }
         if fixture is not None:
             env.update(CONDUCTOR_CONTROL_FIXTURE=str(fixture),
                        CONDUCTOR_CONTROL_FIXTURE_REQUIRED="1")
@@ -218,6 +221,9 @@ class Gate:
                 f"{label}: expected {expected} executed, successful cases; see {xml}")
         require(not re.search(r"\b(?:skipped|xfailed|xpassed)\b", output.splitlines()[-1]),
                 f"{label}: a required case did not pass")
+        if label.startswith("core-"):
+            require("2 subtests passed" in output.splitlines()[-1],
+                    f"{label}: both required subtests must pass")
         if fixture is not None and "interop" in label:
             count = sum(case.get("classname", "").endswith(".Interop") for case in cases)
             require(count == 8, f"{label}: expected all eight native tests; found {count}")

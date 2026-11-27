@@ -14,7 +14,7 @@ with an interface other than loopback, including during a direct pytest run.
 
 ## Prepare the inputs
 
-Use clean checkouts of the repos at these revisions. Initialize the original
+Use clean checkouts with complete Git object stores at these revisions. Initialize the original
 firmware's Conductor submodule for the CLI comparisons. Initialize the current
 firmware's Conductor, contracts and ESP-IDF submodules and ESP-IDF's Wi-Fi
 library. Actual consumer builds run in another fresh checkout under the
@@ -47,7 +47,7 @@ published filename. The gate checks all five SHA-256 values.
 | `uma_console-0.1.0rc2.tar.gz` | 801270206 | `6c2897356c068358a0da296c6b259ffac25545a69611e5260027a6f96673ec8a` |
 
 ```sh
-gh api -H 'Accept: application/octet-stream' "repos/uma-audio/py-uma/releases/assets/$asset"
+gh api -H 'Accept: application/octet-stream'   "repos/uma-audio/py-uma/releases/assets/$asset" > "$filename"
 docker build --build-context python314=/path/to/relocatable-cpython-3.14.10 \
   -f validation/Dockerfile -t py-uma-validation:3.12.3-3.14.10 validation
 ```
