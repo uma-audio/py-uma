@@ -260,6 +260,8 @@ class UmaConsole(App[None]):
     async def _perform(self, action: str, node_id: NodeId | None) -> None:
         try:
             message = await self._command(action, node_id)
+        except TimeoutError as error:
+            message = str(error) or f"{action.replace('-', ' ').capitalize()} timed out."
         except (UmaError, OSError, ValueError) as error:
             message = str(error)
             if isinstance(error, CommandUncertain) and error.operation is not None:
@@ -276,7 +278,12 @@ class UmaConsole(App[None]):
                 int(self._input("port") or "4011"),
                 int(audio_port) if (audio_port := self._input("audio-port")) else None,
             )
-            node = await self.client.connect(endpoint)
+            try:
+                node = await self.client.connect(endpoint)
+            except TimeoutError as error:
+                raise TimeoutError(
+                    f"Connection to {endpoint.host}:{endpoint.control_port} timed out."
+                ) from error
             return f"Connected to {node.name or f'{node.node_id:016x}'}"
         if action in ("media-status", "media-stop", "media-pause", "media-resume"):
             return await self._control_media(action)

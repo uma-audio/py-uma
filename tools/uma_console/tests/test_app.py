@@ -1,6 +1,7 @@
 """Drive the Textual app with real keyboard and mouse events over loopback UDP."""
 
 import asyncio
+import socket
 from collections import defaultdict
 
 import pytest
@@ -16,10 +17,16 @@ MUSIC = "https://player.local/track.wav?sig=a%2Fb"
 CLIP = "http://player.local/clip.wav"
 
 
-async def until(predicate):
-    async with asyncio.timeout(5):
+async def until(predicate, *, timeout=5):
+    async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.02)
+
+
+async def fill(pilot, widget, value):
+    assert await pilot.click(f"#{widget}", offset=(2, 1)), widget
+    await pilot.press("home", "shift+end", *value)
+    assert pilot.app.query_one(f"#{widget}", Input).value == value
 
 
 @pytest.mark.asyncio
@@ -48,11 +55,6 @@ async def test_pilot_discovers_connects_controls_and_releases():
 
                 async def click(widget, *, offset=(0, 0)):
                     assert await pilot.click(f"#{widget}", offset=offset), widget
-
-                async def fill(widget, value):
-                    await click(widget, offset=(2, 1))
-                    await pilot.press("home", "shift+end", *value)
-                    assert app.query_one(f"#{widget}", Input).value == value
 
                 async def select_node(node):
                     key = f"{node.node_id:016x}"
@@ -87,16 +89,16 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 )
                 assert f"{leader.node_id:016x}" in displayed("speaker-state")
 
-                await fill("host", manual.endpoint.host)
-                await fill("port", str(manual.endpoint.control_port))
-                await fill("audio-port", str(manual.endpoint.audio_port))
+                await fill(pilot, "host", manual.endpoint.host)
+                await fill(pilot, "port", str(manual.endpoint.control_port))
+                await fill(pilot, "audio-port", str(manual.endpoint.audio_port))
                 await command("connect", "Connected to Manual")
                 await until(lambda: contains(manual))
                 await select_node(manual)
                 assert str(manual.endpoint.control_port) in displayed("speaker-state")
 
                 await select_node(follower)
-                await fill("volume", "30")
+                await fill(pilot, "volume", "30")
                 await command("set-volume", "set volume confirmed")
                 assert follower.node.level == round(0.3 * bench.LEVEL_SCALE)
                 assert leader.node.level == 16_384
@@ -115,7 +117,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 assert follower.node_id in leader.members
                 await until(lambda: "Leader Kitchen" in displayed("speaker-state"))
 
-                await fill("group-volume", "40")
+                await fill(pilot, "group-volume", "40")
                 await command("set-group-volume", "set group volume confirmed")
                 assert leader.commands[-1].HasField("set_group_volume")
                 assert follower.commands[-1].HasField("join")
@@ -123,10 +125,10 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 assert leader.node.level > 16_384
 
                 await tab("media")
-                await fill("url", "bad")
+                await fill(pilot, "url", "bad")
                 await command("play-music", "direct HTTP(S) URL")
                 assert not boards
-                await fill("url", MUSIC)
+                await fill(pilot, "url", MUSIC)
                 await command("play-music", " on Kitchen")
                 (music,) = boards[leader.node_id].history.values()
                 assert music.url == MUSIC and music.action == "play_music"
@@ -135,7 +137,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await command("media-pause", "paused")
                 await command("media-resume", "rendering")
 
-                await fill("url", CLIP)
+                await fill(pilot, "url", CLIP)
                 await command("announce", " on Studio")
                 (announcement,) = boards[follower.node_id].history.values()
                 assert announcement.url == CLIP and announcement.action == "play_announcement"
@@ -186,3 +188,20 @@ async def test_pilot_discovers_connects_controls_and_releases():
             assert not zeroconf.zeroconf.done
             with pytest.raises(RuntimeError, match="async context"):
                 app.client.nodes()
+
+
+@pytest.mark.asyncio
+async def test_pilot_manual_connection_timeout_reports_destination():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+        silent.bind(("127.0.0.1", 0))
+        host, port = silent.getsockname()
+        app = UmaConsole(UmaClient(discover=False))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await fill(pilot, "host", host)
+            await fill(pilot, "port", str(port))
+            assert await pilot.click("#connect")
+            feedback = app.query_one("#feedback", Static)
+            expected = f"Connection to {host}:{port} timed out."
+            await until(lambda: feedback.content == expected, timeout=10)
+            assert not app.query_one("#speakers", DataTable).row_count
+            await pilot.press("q")

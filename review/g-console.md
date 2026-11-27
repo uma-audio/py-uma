@@ -24,6 +24,8 @@ and volume readbacks, join, group volume, leave, URL playback on the leader,
 local announcement, music status/pause/resume/stop, URL validation errors and
 diagnostic grant, sample and release. The scenario checks that quitting
 releases the controller's UDP subscriptions and preserves borrowed Zeroconf.
+A second scenario checks timeout feedback with a silent manual endpoint and
+verifies that the status displays the selected host and control port.
 
 The console suite uses the root UDP and firmware-contract fixtures without
 putting the core source directory on its import path. It executes the installed
@@ -34,8 +36,8 @@ original scripts when `UMA_LEGACY_FIRMWARE` is set.
 
 The installed console and private core wheel passed on Python 3.12.3 and
 3.14.10. Each interpreter passed 43 executable CLI cases, 15 core device
-client cases (including the 65 s update allowance) and one Textual Pilot
-scenario. The CLI run set `UMA_LEGACY_FIRMWARE` to the pinned original checkout
+client cases (including the 65 s update allowance) and two Textual Pilot
+scenarios. The CLI run set `UMA_LEGACY_FIRMWARE` to the pinned original checkout
 and `CONDUCTOR_CONTROL_FIXTURE` to the executable built from the pinned source.
 The trace assertions adapt the three pinned `tools/hil/tests/test_audio_trace.py`
 cases to subprocesses and add CLI duration and missing-speaker coverage.
@@ -43,7 +45,7 @@ cases to subprocesses and add CLI duration and missing-speaker coverage.
 The core wheel (asset 801138727) had SHA-256
 `12faaeb706a55c4009aae0fc2dc44dd61a40c9369d810de09e2613963c33034b`.
 The console wheel rebuilt from its sdist had SHA-256
-`14ebd8fe92f4fc991afd7b8fa2d223030ede8837a47b601aef5af31da8396dd9`.
+`e1b0367e631d816edeb290db2abc5bb4a004ad3dc1152b2ac17f7ff815dc2be4`.
 Archive inspection verified the exact firmware notice, five console entry
 points and independent dependencies. The core wheel and sdist excluded the
 console. Ruff and mypy passed. The validation ran on simulated speakers and
