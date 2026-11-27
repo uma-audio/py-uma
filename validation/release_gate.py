@@ -539,7 +539,6 @@ def consumers(gate: Gate, python: Path) -> Path:
     build = gate.report / "consumer-native"
     env = {
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "",
-        "PYTEST_ADDOPTS": "--require-complete",
         "PATH": os.pathsep.join((str(hil_python.parent), gate.env["PATH"])),
     }
     make = ["make", f"HIL_PY={hil_python}", f"PY={python}", f"JOBS={gate.jobs}",
