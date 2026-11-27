@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "py-uma"
+version = "0.1.0rc1"
+description = "Async LAN control for Uma speakers"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "protobuf>=6.33.5,<8",
+    "zeroconf>=0.151.5,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/py_uma"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["README.md", "pyproject.toml", "src/py_uma"]
+
+[tool.pytest.ini_options]
+minversion = "9.2"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--strict-config --strict-markers"
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["src/py_uma/_generated/*_pb2.py"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/py_uma", "validation"]
+mypy_path = "src"
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["py_uma._generated.conductor_control_pb2", "py_uma._generated.bridge_device_pb2"]
+ignore_errors = true

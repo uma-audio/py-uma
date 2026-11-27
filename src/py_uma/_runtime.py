@@ -1,0 +1,136 @@
+"""Private assembly point and operation contracts for the async facade."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Protocol
+
+from zeroconf import Zeroconf
+from zeroconf.asyncio import AsyncZeroconf
+
+from ._nodes import NodeDirectory
+from .errors import AckStatus
+from .models import (
+    Artwork,
+    CodecSettings,
+    Endpoint,
+    GroupChange,
+    MediaOperation,
+    MediaStatus,
+    NodeId,
+    NodeSettings,
+    NodeSnapshot,
+    SourceAction,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ClientConfig:
+    installation_id: NodeId
+    discover: bool
+    endpoints: tuple[Endpoint, ...]
+    zeroconf: AsyncZeroconf | Zeroconf | None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandAck:
+    request_id: int
+    status: AckStatus
+    revision: int | None
+    application: bytes
+
+
+class Transport(Protocol):
+    async def command(
+        self,
+        node_id: NodeId,
+        endpoint: Endpoint,
+        request: tuple[int, bytes],
+        *,
+        timeout: float,
+    ) -> CommandAck: ...
+
+
+class Discovery(Protocol):
+    async def connect(
+        self, endpoint: Endpoint, *, expected_node_id: NodeId | None, timeout: float
+    ) -> NodeSnapshot: ...
+
+
+class Player(Protocol):
+    async def join(self, node_id: NodeId, leader_id: NodeId, *, timeout: float) -> GroupChange: ...
+
+    async def leave(self, node_id: NodeId, *, timeout: float) -> GroupChange: ...
+
+    async def set_volume(
+        self, node_id: NodeId, *, level: float | None, muted: bool | None, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def set_group_volume(
+        self, node_id: NodeId, level: float, *, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def source_action(
+        self, node_id: NodeId, action: SourceAction, *, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def set_source_priority(
+        self, node_id: NodeId, source_id: int, priority: int, *, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def set_codec(
+        self, node_id: NodeId, settings: CodecSettings, *, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def set_settings(
+        self, node_id: NodeId, settings: NodeSettings, *, timeout: float
+    ) -> NodeSnapshot: ...
+
+    async def flush(self, node_id: NodeId, *, timeout: float) -> NodeSnapshot: ...
+
+
+class Media(Protocol):
+    async def play_music(
+        self, node_id: NodeId, url: str, *, operation_id: str | None, timeout: float
+    ) -> MediaOperation: ...
+
+    async def announce(
+        self,
+        node_id: NodeId,
+        url: str,
+        *,
+        operation_id: str | None,
+        gain: int | None,
+        timeout: float,
+    ) -> MediaOperation: ...
+
+    async def media_status(self, operation: MediaOperation, *, timeout: float) -> MediaStatus: ...
+
+    async def stop_media(self, operation: MediaOperation, *, timeout: float) -> MediaStatus: ...
+
+    async def pause_music(self, operation: MediaOperation, *, timeout: float) -> MediaStatus: ...
+
+    async def resume_music(self, operation: MediaOperation, *, timeout: float) -> MediaStatus: ...
+
+
+class Diagnostics(Protocol):
+    async def fetch_artwork(
+        self, node_id: NodeId, source_id: int, artwork: Artwork, *, timeout: float
+    ) -> bytes: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Runtime:
+    transport: Transport | None = None
+    discovery: Discovery | None = None
+    player: Player | None = None
+    media: Media | None = None
+    diagnostics: Diagnostics | None = None
+
+
+@asynccontextmanager
+async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncIterator[Runtime]:
+    """Assemble the default components when their implementations land."""
+    if config.discover or config.endpoints:
+        raise NotImplementedError("Uma discovery and transport are not implemented")
+    yield Runtime()
