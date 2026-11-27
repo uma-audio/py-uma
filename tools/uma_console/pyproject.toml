@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "uma-console"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Terminal controls and capture tools for Uma speakers"
 readme = "README.md"
 requires-python = ">=3.12"
