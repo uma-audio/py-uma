@@ -4,6 +4,7 @@ import asyncio
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from secrets import randbits
 from typing import Any, cast
 
 from zeroconf import IPVersion, ServiceInfo
@@ -15,6 +16,7 @@ pb = bench.pb
 _HOST = "127.0.0.1"
 _SERVICE_TYPE = "_conductor._udp.local."
 _MAX_U32 = 0xFFFFFFFF
+_MAX_U64 = 0xFFFFFFFFFFFFFFFF
 
 
 class FakeNode(asyncio.DatagramProtocol):
@@ -166,7 +168,13 @@ type Application = Callable[[FakeNode, bytes], tuple[int, bytes]]
 
 class UdpGroup:
     def __init__(self, count: int, application: Application | None) -> None:
-        self.nodes = tuple(FakeNode(self, index + 1, 4200 + index) for index in range(count))
+        # Multicast reaches other fixture instances on the same loopback interface.
+        # Distinct stable IDs prevent their speakers from sharing a discovery route.
+        first_id = randbits(64)
+        self.nodes = tuple(
+            FakeNode(self, (first_id + index) % _MAX_U64 + 1, 4200 + index)
+            for index in range(count)
+        )
         self.leader, self.follower = self.nodes[:2]
         self._application = application
 
@@ -302,7 +310,7 @@ class UdpGroup:
         return pb.ACK_STATUS_OK, b""
 
     def service(self, node: FakeNode, name: str | None = None) -> ServiceInfo:
-        instance = name or f"Uma test {node.node_id:x}-{node.endpoint.control_port}"
+        instance = name or f"Uma test {node.node_id:016x}"
         return ServiceInfo(
             _SERVICE_TYPE,
             f"{instance}.{_SERVICE_TYPE}",
@@ -314,7 +322,7 @@ class UdpGroup:
                 b"id": f"{node.node_id:016x}".encode(),
                 b"ctl": str(node.endpoint.control_port).encode(),
             },
-            server=f"uma-{node.endpoint.control_port}.local.",
+            server=f"uma-{node.node_id:016x}.local.",
         )
 
     @asynccontextmanager

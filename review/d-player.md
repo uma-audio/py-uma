@@ -31,9 +31,11 @@ from the upstream repositories. The Conductor source references are pinned at
 `tests/test_player.py` drives `UmaClient` through its normal runtime, with real
 loopback UDP sockets and multicast DNS. `validation/udp_group.py` exposes two peers,
 an application handler and real DNS-SD registration for E's combined provider smoke.
+The fixture assigns unique IDs and DNS names to each speaker so concurrent
+loopback multicast tests can resolve and control their own pair.
 The runtime tests cover readback order, lost or inconsistent membership, unchanged
 heartbeats and reboot, external topology and track changes, presence, coalescing,
 member and group volume, capabilities, priority, codec, settings and flush.
 
 Ruff, mypy and pytest passed on Python 3.12.3 and 3.14.10. The test runs required
-the pinned native Conductor fixture and each passed 108 tests and two subtests.
+the pinned native Conductor fixture and each passed 109 tests and two subtests.

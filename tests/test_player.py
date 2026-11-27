@@ -111,8 +111,15 @@ async def test_public_discovery_and_projected_updates_are_ordered_and_immutable(
             assert first.now_playing.artwork.revision == 0
             assert first.now_playing.artwork.size is None
 
+            def pair(snapshots: tuple[NodeSnapshot, ...]) -> dict[int, NodeSnapshot]:
+                return {
+                    node.node_id: node
+                    for node in snapshots
+                    if node.node_id in (leader.node_id, follower.node_id)
+                }
+
             async with aclosing(client.watch_nodes()) as slow:
-                assert await anext(slow) == (first, second)
+                assert pair(await anext(slow)) == {first.node_id: first, second.node_id: second}
                 leader.node.name = "Renamed"
                 leader.playing = pb.NowPlaying(source=6)
                 leader.changed()
@@ -121,7 +128,7 @@ async def test_public_discovery_and_projected_updates_are_ordered_and_immutable(
                 # A later observation of the new leader membership arrives after the
                 # earlier name and position changes. The slow consumer sees one update.
                 current = await observed(client, leader, lambda node: node.role is Role.LEADER)
-                assert await anext(slow) == (current, latest)
+                assert pair(await anext(slow)) == {current.node_id: current, latest.node_id: latest}
                 assert client.get_node(leader.node_id) is current
                 assert current.name == "Renamed"
                 assert current.now_playing is not None
@@ -129,6 +136,43 @@ async def test_public_discovery_and_projected_updates_are_ordered_and_immutable(
                 assert current.now_playing.position_ms is None
                 assert first.name != current.name
         assert not zeroconf.zeroconf.done
+
+
+async def test_concurrent_udp_groups_keep_discovery_identities_and_state_distinct():
+    async with open_udp_group() as first, open_udp_group() as second:
+        groups = (first, second)
+        peers = first.nodes + second.nodes
+        assert len({peer.node_id for peer in peers}) == len(peers)
+        assert len({group.service(peer).name for group in groups for peer in group.nodes}) == 4
+        for index, peer in enumerate(peers):
+            peer.node.name = "Same speaker name"
+            peer.node.level = index
+
+        async with (
+            first.advertise() as first_dns,
+            second.advertise() as second_dns,
+            UmaClient(zeroconf=first_dns) as first_client,
+            UmaClient(zeroconf=second_dns) as second_client,
+        ):
+            expected_ids = {peer.node_id for peer in peers}
+
+            async def all_peers(client: UmaClient) -> tuple[NodeSnapshot, ...]:
+                async with asyncio.timeout(5), aclosing(client.watch_nodes()) as changes:
+                    async for snapshots in changes:
+                        verified = tuple(node for node in snapshots if node.role is Role.STANDALONE)
+                        if expected_ids <= {node.node_id for node in verified}:
+                            return verified
+                raise AssertionError("Uma observation stream closed")
+
+            first_states, second_states = await asyncio.gather(
+                all_peers(first_client), all_peers(second_client)
+            )
+            for states in (first_states, second_states):
+                by_id = {state.node_id: state for state in states}
+                for index, peer in enumerate(peers):
+                    assert by_id[peer.node_id].name == "Same speaker name"
+                    assert by_id[peer.node_id].endpoint == peer.endpoint
+                    assert by_id[peer.node_id].volume == Volume(index / bench.LEVEL_SCALE, False)
 
 
 async def test_manual_connect_filters_partial_grants_and_late_state_after_loss(monkeypatch):
