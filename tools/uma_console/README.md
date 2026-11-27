@@ -88,7 +88,7 @@ original scripts.
 ```sh
 python -m pip install -r tools/uma_console/requirements-dev.txt
 python -m build --no-isolation tools/uma_console
-python -m pip install tools/uma_console/dist/uma_console-0.1.0rc1-py3-none-any.whl
+python -m pip install tools/uma_console/dist/uma_console-0.1.0rc2-py3-none-any.whl
 PYTHONPATH="$PWD:$PWD/tests" python -m pytest tools/uma_console/tests
 ```
 

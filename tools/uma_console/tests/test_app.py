@@ -5,10 +5,10 @@ import socket
 from collections import defaultdict
 
 import pytest
-from py_uma import UmaClient, bench
+from py_uma import MediaKind, MediaOperation, UmaClient, bench
 from py_uma.bench_diagnostics import pb as bridge
 from test_media import MediaBoard
-from textual.widgets import DataTable, Input, Select, Static
+from textual.widgets import DataTable, Input, OptionList, Select, Static
 from validation.udp_group import open_udp_group, pb
 
 from uma_console.app import UmaConsole
@@ -65,10 +65,24 @@ async def test_pilot_discovers_connects_controls_and_releases():
                     await click(f"--content-tab-{name}-tab")
                     await pilot.pause()
 
-                async def choose(widget, label):
-                    region = app.query_one(f"#{widget}", Select).region
+                async def choose(widget, label, value):
+                    select = app.query_one(f"#{widget}", Select)
+                    menu = select.query_one(OptionList)
+                    region = select.region
                     await pilot.click(offset=(region.x + 1, region.y + 1))
-                    await pilot.press(*label, "enter")
+                    await until(lambda: menu.has_focus)
+
+                    def highlighted_label():
+                        option = menu.highlighted_option
+                        return str(option.prompt) if option is not None else None
+
+                    assert any(str(option.prompt) == label for option in menu.options)
+                    async with asyncio.timeout(5):
+                        while (current := highlighted_label()) != label:
+                            await pilot.press("down")
+                            await until(lambda: highlighted_label() != current)
+                    await pilot.press("enter")
+                    await until(lambda: select.value == value)
 
                 async def command(button, text):
                     await click(button)
@@ -108,10 +122,15 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await command("unmute", "unmute confirmed")
                 assert not follower.node.muted
 
+                # DNS-SD can also see other fixtures. Choose the exact visible
+                # node ID when several online speakers share a display name.
+                manual.node.name = "Kitchen"
+                manual.changed()
+                await until(
+                    lambda: table.get_cell(f"{manual.node_id:016x}", "name").plain == "Kitchen"
+                )
                 await tab("group")
-                select = app.query_one("#leader", Select)
-                await choose("leader", "Kitchen")
-                assert select.value == leader.node_id
+                await choose("leader", f"Kitchen · {leader.node_id:016x}", leader.node_id)
                 await command("join", "join confirmed")
                 assert follower.leader_id == leader.node_id
                 assert follower.node_id in leader.members
@@ -130,7 +149,9 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 assert not boards
                 await fill(pilot, "url", MUSIC)
                 await command("play-music", " on Kitchen")
-                (music,) = boards[leader.node_id].history.values()
+                ((music_id, music),) = boards[leader.node_id].history.items()
+                music_operation = MediaOperation(leader.node_id, music_id, MediaKind.MUSIC)
+                assert app.query_one("#operation", Select).value == music_operation
                 assert music.url == MUSIC and music.action == "play_music"
                 assert not boards.get(follower.node_id)
                 await command("media-status", "buffering")
@@ -144,7 +165,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 assert music.state == "rendering"
                 await command("media-stop", "cancelled")
                 assert announcement.state == "cancelled" and music.state == "rendering"
-                await choose("operation", "music")
+                await choose("operation", f"music · Kitchen · {music_id}", music_operation)
                 await command("media-stop", "cancelled")
                 assert music.state == "cancelled"
 
