@@ -100,6 +100,7 @@ ARTWORK_WINDOW = 4
 ARTWORK_RETRY = 0.3
 ARTWORK_TIMEOUT = 5.0
 ARTWORK_MAX_BYTES = 64 * 1024
+MAX_DEVICE_PARTS = 8
 _LIVENESS = -1
 
 # nanopb's options and streaming bounds also apply to incoming Python packets.
@@ -133,7 +134,7 @@ _VALUE_LIMITS = {
     "Node.http_port": 65535,
     "Volume.level": LEVEL_SCALE,
     "Endpoint.port": 65535,
-    "Device.parts": 8,
+    "Device.parts": MAX_DEVICE_PARTS,
     "Monitor.core_load": 10_000,
     "Task.cpu": 10_000,
 }
@@ -581,6 +582,7 @@ class Subscription:
     device_sequences: dict[int, int] = field(default_factory=dict)
     device_part_count: int = 0
     _sent_topics: int | None = field(default=None, init=False, repr=False)
+    _device_schema_floor: int | None = field(default=None, init=False, repr=False)
 
     @property
     def endpoint(self) -> tuple[str, int]:
@@ -608,6 +610,7 @@ class Subscription:
         self.device = None
         self.device_sequences.clear()
         self.device_part_count = 0
+        self._device_schema_floor = None
         self.epoch += 1
 
 
@@ -1204,29 +1207,37 @@ class ControlClient:
     def _retain_device_part(self, subscription: Subscription, part: dict) -> bool:
         device = subscription.device
         sequence = part["sequence"]
+        index, count = part["part"], part["parts"]
         if device is None or device["schema"] != part["schema"]:
-            if device is not None and (
-                sequence == device["sequence"] or _older(sequence, device["sequence"])
-            ):
-                return False
+            if device is not None:
+                if sequence == device["sequence"] or _older(sequence, device["sequence"]):
+                    return False
+                # Reusing a schema name cannot revive bodies from its previous use.
+                subscription._device_schema_floor = sequence
             device = subscription.device = {"sequence": sequence, "schema": part["schema"], "parts": {}}
             subscription.device_sequences.clear()
-            subscription.device_part_count = part["parts"]
-        index = part["part"]
-        previous = subscription.device_sequences.get(index)
-        if sequence == previous or _older(sequence, previous):
-            return False
-        if sequence == device["sequence"] and subscription.device_part_count != part["parts"]:
-            return False
-        if sequence != device["sequence"] and not _older(sequence, device["sequence"]):
+            newest = True
+        else:
+            if _older(sequence, subscription._device_schema_floor):
+                return False
+            previous = subscription.device_sequences.get(index)
+            if sequence == previous or _older(sequence, previous):
+                return False
+            latest = device["sequence"]
+            if sequence == latest and subscription.device_part_count != count:
+                return False
+            newest = sequence != latest and not _older(sequence, latest)
+            if not newest and index >= subscription.device_part_count:
+                return False
+
+        if newest:
             device["sequence"] = sequence
-            subscription.device_part_count = part["parts"]
-            for removed in tuple(device["parts"]):
-                if removed >= part["parts"]:
-                    del device["parts"][removed]
-                    subscription.device_sequences[removed] = sequence
-        if index >= subscription.device_part_count:
-            return False
+            subscription.device_part_count = count
+            # A newer shape makes excluded indices absent, even ones whose
+            # bodies never arrived. A later expansion cannot restore old data.
+            for excluded in range(count, MAX_DEVICE_PARTS):
+                device["parts"].pop(excluded, None)
+                subscription.device_sequences[excluded] = sequence
         device["parts"][index] = part["body"]
         subscription.device_sequences[index] = sequence
         return True

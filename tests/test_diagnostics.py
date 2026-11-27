@@ -177,6 +177,44 @@ async def test_individual_device_parts_and_fresh_merge_with_loss_reordering_and_
 
 
 @pytest.mark.asyncio
+async def test_device_schema_and_shape_resets_reject_delayed_parts_across_wrap():
+    old = bench_diagnostics.DeviceState(memory={"free_heap": 123}).SerializeToString()
+    with Peer() as peer:
+        async with connected(peer) as (client, address, _):
+            async with client.diagnostics.subscribe(peer.node_id, DEVICE) as diagnostics:
+                await grant(peer, DEVICE)
+                await diagnostics.wait_for_grant()
+                updates = diagnostics.updates()
+
+                push_part(peer, address, 0xFFFFFFFE, 1, old, count=3)
+                push_part(peer, address, 0xFFFFFFFF, 0, schema="app.Other")
+                push_part(peer, address, 0, 0, count=3)
+                for sequence in (0xFFFFFFFE, 0xFFFFFFFF, 0):
+                    assert (await next_sample(updates, DevicePart)).sequence == sequence
+
+                push_part(peer, address, 0xFFFFFFFE, 1, old, count=3)
+                push_part(peer, address, 1, 0, count=3)
+                assert (await next_sample(updates, DevicePart)).sequence == 1
+                assert diagnostics.snapshot.device.bodies == {0: b""}
+                # Another part of the valid schema from the boundary can still arrive late.
+                push_part(peer, address, 0, 1, old, count=3)
+                assert (await next_sample(updates, DevicePart)).sequence == 0
+
+                push_part(peer, address, 2, 0, count=1)
+                push_part(peer, address, 3, 0, count=3)
+                for sequence in (2, 3):
+                    assert (await next_sample(updates, DevicePart)).sequence == sequence
+                push_part(peer, address, 1, 1, old, count=3)
+                push_part(peer, address, 1, 2, old, count=3)  # never retained in the earlier shape
+                push_part(peer, address, 4, 0, count=3)
+                assert (await next_sample(updates, DevicePart)).sequence == 4
+                assert diagnostics.snapshot.device.bodies == {0: b""}
+                push_part(peer, address, 3, 2, count=3)
+                assert (await next_sample(updates, DevicePart)).sequence == 3
+                assert diagnostics.snapshot.device.bodies == {0: b"", 2: b""}
+
+
+@pytest.mark.asyncio
 async def test_monitor_units_and_bounded_ordered_log_with_gap_and_wrap():
     with Peer() as peer:
         async with connected(peer) as (client, address, _):
