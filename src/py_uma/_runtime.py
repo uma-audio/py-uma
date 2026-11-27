@@ -1,7 +1,7 @@
 """Private assembly point and operation contracts for the async facade."""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -130,7 +130,9 @@ class Runtime:
 
 @asynccontextmanager
 async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncIterator[Runtime]:
-    """Assemble the default components when their implementations land."""
-    if config.discover or config.endpoints:
-        raise NotImplementedError("Uma discovery and transport are not implemented")
-    yield Runtime()
+    """Open the shared Conductor transport in the client's runtime scope."""
+    from ._transport import AsyncTransport
+
+    async with AsyncExitStack() as stack:
+        transport = await stack.enter_async_context(AsyncTransport.open(config.installation_id))
+        yield Runtime(transport=transport)
