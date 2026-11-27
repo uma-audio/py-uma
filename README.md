@@ -1,57 +1,76 @@
 # py-uma
 
-Python 3.12+ library for local control of Uma speakers. Install the core wheel
-into the provider environment with `python -m pip install ./py_uma-*.whl`.
+Python 3.12+ library for local control of Uma speakers.
+
+## Install from the private release
+
+Sign in to GitHub CLI with `gh auth login --hostname github.com` using an account
+with read access to `uma-audio/py-uma`. Set `UMA_WHEEL_ASSET_ID` and
+`UMA_WHEEL_SHA256` to the wheel asset ID and SHA-256 recorded for the private
+`v0.1.0rc1` prerelease. Download to a fresh directory and install in the
+provider's Python environment. [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+
+```sh
+wheel=py_uma-0.1.0rc1-py3-none-any.whl
+(
+    set -o noclobber
+    gh api --hostname github.com -H 'Accept: application/octet-stream' \
+        "repos/uma-audio/py-uma/releases/assets/${UMA_WHEEL_ASSET_ID:?Set the release asset ID}" > "$wheel"
+) &&
+    printf '%s  %s\n' "${UMA_WHEEL_SHA256:?Set the wheel SHA-256}" "$wheel" | sha256sum --check - &&
+    python -m pip install "./$wheel"
+```
+
 Use one async `UmaClient` context per controller and persist its
 `installation_id` to identify the same installation across restarts. The
-client discovers compatible speakers via DNS-SD. Use its stable node IDs to
-address speakers. For a manual connection, pass an `Endpoint` with the
-speaker's IPv4 address or hostname and control port.
+client discovers compatible speakers via DNS-SD. Use stable node IDs to address
+speakers. For a manual connection, pass an `Endpoint` with the speaker's IPv4
+address or hostname and control port.
 
 ## Provider example
 
-This coroutine takes IDs of two discovered speakers and URLs reachable from
-the speakers. It groups the speakers, sends music through the follower ID,
-plays an announcement in the follower's room, and restores standalone
-playback topology on exit.
+This coroutine takes the IDs of two standalone speakers and URLs reachable
+from the speakers. It groups the speakers, sends music through the follower ID
+and plays an announcement in the follower's room. It stops playback, ungroups
+and restores the follower's volume on exit.
 
 ```python
 import asyncio
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 
-from py_uma import Availability, UmaClient
+from py_uma import Availability, Role, UmaClient
 
 
-async def play_rooms(leader_id, follower_id, track_url, clip_url):
-    async with UmaClient() as uma:
-        async with aclosing(uma.watch_nodes()) as updates:
+async def play_rooms(leader_id, follower_id, track_url, clip_url, *, zeroconf=None):
+    async with UmaClient(zeroconf=zeroconf) as uma, AsyncExitStack() as cleanup:
+        async with asyncio.timeout(30), aclosing(uma.watch_nodes()) as updates:
             async for nodes in updates:
                 ready = {
-                    node.node_id for node in nodes
-                    if node.availability is Availability.ONLINE and node.role is not None
+                    node.node_id: node for node in nodes
+                    if node.availability is Availability.ONLINE
+                    and node.role is Role.STANDALONE and node.volume is not None
                 }
-                if {leader_id, follower_id} <= ready:
+                if {leader_id, follower_id} <= ready.keys():
                     break
 
+        volume = ready[follower_id].volume
+        cleanup.push_async_callback(
+            uma.set_volume, follower_id, level=volume.level, muted=volume.muted
+        )
+        cleanup.push_async_callback(uma.leave, follower_id)
         await uma.join(follower_id, leader_id)
-        try:
-            music = await uma.play_music(follower_id, track_url)
-            try:
-                await uma.set_volume(follower_id, level=0.25)
-                announcement = await uma.announce(follower_id, clip_url, gain=75)
-                try:
-                    async with asyncio.timeout(125):
-                        while True:
-                            status = await uma.media_status(announcement)
-                            if status.state.terminal:
-                                return status
-                            await asyncio.sleep(0.1)
-                finally:
-                    await uma.stop_media(announcement)
-            finally:
-                await uma.stop_media(music)
-        finally:
-            await uma.leave(follower_id)
+        music = await uma.play_music(follower_id, track_url)
+        cleanup.push_async_callback(uma.stop_media, music)
+
+        await uma.set_volume(follower_id, level=0.25, muted=False)
+        announcement = await uma.announce(follower_id, clip_url, gain=75)
+        cleanup.push_async_callback(uma.stop_media, announcement)
+        async with asyncio.timeout(125):
+            while True:
+                status = await uma.media_status(announcement)
+                if status.state.terminal:
+                    return status
+                await asyncio.sleep(0.1)
 ```
 
 ## Network media
@@ -85,13 +104,26 @@ confirm the previous stop before submitting a replacement.
 `CommandRejected` carries the wire Ack status, device error and associated
 operation for definitive refusals. An unknown or evicted media ID is a failed
 Ack with device error 261. On an ambiguous start, the client queries its
-original target by operation ID. If confirmation fails, `CommandUncertain`
+original target by operation ID. An existing history entry identifies the ID,
+so the client also needs evidence that it matches the submitted arguments.
+If confirmation fails, `CommandUncertain`
 carries the operation handle so the provider can query that speaker later.
+
+## Operator console
+
+The separate `uma-console` package provides these commands once installed.
+
+| Command | Purpose |
+| --- | --- |
+| `uma-device-control HOST ACTION …` | Run a device command over the production UDP control channel. |
+| `uma-conductor-monitor HOST [--port PORT] [--json]` | Stream monitor samples as a table or JSON Lines. |
+| `uma-audio-trace HOST [HOST …] [--duration S] [--interval-ms MS]` | Capture timing traces. |
+| `uma-bridge-state [ADDRESS]` | Read bridge state. |
 
 ## Development
 
 `python -m pip install -r requirements-dev.txt` installs the pinned host tools.
-Run `make validate` for lint, type and host tests. The optional operator console
-has separate packaging. Its core operator API is `py_uma.device_control`.
+Run `make validate` for lint, type and host tests. The core operator API is
+`py_uma.device_control`.
 Canonical protocol schemas and the native interoperability fixture live in the
 source repositories recorded in `py_uma/_generated/source-pins.toml`.

@@ -13,6 +13,8 @@ class NodeObservation:
     snapshot: NodeSnapshot
     generation: int
     revision: int | None
+    watch: tuple[int, int] | None = None
+    received_at: float | None = None
 
 
 class NodeDirectory:
@@ -64,7 +66,14 @@ class NodeDirectory:
                 raise NodeUnavailable(node_id) from None
             raise UnknownNode(node_id) from None
 
-    def publish(self, snapshot: NodeSnapshot, *, revision: int | None = None) -> None:
+    def publish(
+        self,
+        snapshot: NodeSnapshot,
+        *,
+        revision: int | None = None,
+        watch: tuple[int, int] | None = None,
+        received_at: float | None = None,
+    ) -> None:
         # Only validated wire State updates count as fresh, even if the revision
         # and visible snapshot are unchanged. Discovery and reachability edits
         # leave the last observation's generation and wire revision in place.
@@ -73,7 +82,7 @@ class NodeDirectory:
         previous = self.observe(snapshot.node_id)
         if revision is not None:
             self._generation += 1
-            observation = NodeObservation(snapshot, self._generation, revision)
+            observation = NodeObservation(snapshot, self._generation, revision, watch, received_at)
         elif previous is None:
             observation = NodeObservation(snapshot, 0, None)
         else:

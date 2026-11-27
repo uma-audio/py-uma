@@ -9,9 +9,9 @@ from zeroconf import Zeroconf
 from zeroconf.asyncio import AsyncZeroconf
 
 from ._nodes import NodeDirectory
+from .diagnostics import Diagnostics
 from .errors import AckStatus
 from .models import (
-    Artwork,
     CodecSettings,
     Endpoint,
     GroupChange,
@@ -38,6 +38,8 @@ class CommandAck:
     status: AckStatus
     revision: int | None
     application: bytes
+    watch: tuple[int, int] | None = None
+    sent_at: float | None = None
 
 
 class Transport(Protocol):
@@ -113,12 +115,6 @@ class Media(Protocol):
     async def resume_music(self, operation: MediaOperation, *, timeout: float) -> MediaStatus: ...
 
 
-class Diagnostics(Protocol):
-    async def fetch_artwork(
-        self, node_id: NodeId, source_id: int, artwork: Artwork, *, timeout: float
-    ) -> bytes: ...
-
-
 @dataclass(frozen=True, slots=True)
 class Runtime:
     transport: Transport | None = None
@@ -130,10 +126,25 @@ class Runtime:
 
 @asynccontextmanager
 async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncIterator[Runtime]:
-    """Open the shared Conductor transport in the client's runtime scope."""
+    """Open the shared transport and attach its event-loop consumers."""
+    from ._diagnostics import DiagnosticsController
+    from ._discovery import open_discovery
     from ._media import DeviceMedia
+    from ._player import PlayerControl
     from ._transport import AsyncTransport
 
     async with AsyncExitStack() as stack:
         transport = await stack.enter_async_context(AsyncTransport.open(config.installation_id))
-        yield Runtime(transport=transport, media=DeviceMedia(transport, nodes))
+        player = PlayerControl(transport, nodes)
+        discovery = await stack.enter_async_context(
+            open_discovery(config, nodes, transport, attach=player.attach)
+        )
+        diagnostics = DiagnosticsController(transport, nodes, discovery.accepts)
+        stack.callback(diagnostics.close)
+        yield Runtime(
+            transport=transport,
+            discovery=discovery,
+            player=player,
+            media=DeviceMedia(transport, nodes, discovery.current_watch),
+            diagnostics=diagnostics,
+        )

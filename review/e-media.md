@@ -25,3 +25,19 @@ update fixture delays the response until the next keepalive and checks the same
 request ID is retransmitted. The C++ Conductor fixture tests the separate
 transport interoperability layer. Production audio and firmware behavior still
 require the hardware gate.
+
+## Integrated media routing
+
+The D discovery registry supplies its current accepted watch and epoch. Music
+uses State from that watch on the selected physical speaker and its candidate
+leader. After a definitive routing refusal, the retry uses a newer State from
+the selected speaker. Status recovery and stop continue to target the original
+acceptor. If a readback could refer to a different submission, the caller gets
+uncertainty with the original acceptor and ID. The argument-identity evidence is
+bounded to eight entries per node and scoped to the accepted watch.
+
+`tests/test_provider_scenario.py` uses the two-speaker DNS-SD and UDP fixture
+with the production `UmaClient` context and `validation.provider_smoke`. It
+confirms grouped playback through the follower ID, a local announcement, and
+volume restoration and ungrouping. These cases exercise host protocol behavior
+with the actual transport and discovery. Hardware acceptance remains deferred.

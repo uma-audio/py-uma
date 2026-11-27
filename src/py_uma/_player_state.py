@@ -1,0 +1,131 @@
+"""Project validated Conductor State packets to the public immutable model."""
+
+from dataclasses import replace
+from typing import Any
+
+from . import bench
+from .models import (
+    Artwork,
+    ChannelSelection,
+    ClockSyncMode,
+    Codec,
+    CodecSettings,
+    GroupMember,
+    NodeSettings,
+    NodeSnapshot,
+    NowPlaying,
+    PlaybackState,
+    Role,
+    Source,
+    SourceCapability,
+    SourceKind,
+    Volume,
+)
+
+pb = bench.pb
+
+
+def _now_playing(playing: Any) -> NowPlaying:
+    artwork = None
+    if playing.HasField("artwork"):
+        image = playing.artwork
+        artwork = Artwork(
+            revision=image.revision,
+            url=image.url or None,
+            size=image.size or None,
+            content_type=image.content_type or None,
+        )
+    return NowPlaying(
+        state=PlaybackState(bench.PLAYBACK_STATES[playing.state]),
+        source_id=playing.source or None,
+        title=playing.title or None,
+        artist=playing.artist or None,
+        album=playing.album or None,
+        duration_ms=playing.duration_ms if playing.HasField("duration_ms") else None,
+        position_ms=playing.position_ms if playing.HasField("position_ms") else None,
+        artwork=artwork,
+    )
+
+
+def project_state(snapshot: NodeSnapshot, payload: bytes) -> NodeSnapshot:
+    state = pb.State.FromString(payload)
+    members = None
+    if state.HasField("group"):
+        members = tuple(
+            GroupMember(
+                member.id,
+                Volume(member.volume.level / bench.LEVEL_SCALE, member.volume.muted)
+                if member.HasField("volume")
+                else None,
+            )
+            for member in state.group.followers
+        )
+    sources = None
+    if state.HasField("sources"):
+        sources = tuple(
+            Source(
+                source.id,
+                source.name,
+                SourceKind.BLUETOOTH
+                if source.kind == pb.SOURCE_KIND_BLUETOOTH
+                else SourceKind.OTHER,
+                source.priority,
+                source.active,
+                SourceCapability(source.capabilities),
+            )
+            for source in state.sources.sources
+        )
+    snapshot = replace(
+        snapshot,
+        members=members,
+        sources=sources,
+        now_playing=_now_playing(state.now_playing) if state.HasField("now_playing") else None,
+    )
+    if not state.HasField("node"):
+        return replace(
+            snapshot,
+            role=None,
+            leader_id=None,
+            subscribed_to_leader=None,
+            volume=None,
+            selected_source_id=next(
+                (source.id for source in state.sources.sources if source.selected), None
+            ),
+            playing=None,
+            codec=None,
+            stream_codec=None,
+            settings=None,
+        )
+
+    node = state.node
+    role = Role.FOLLOWER if node.role == pb.ROLE_FOLLOWER else Role.LEADER
+    if role is Role.LEADER and members == ():
+        role = Role.STANDALONE
+    codec = None
+    if node.HasField("codec"):
+        wire = node.codec
+        codec = CodecSettings(
+            Codec(bench.CODECS[wire.codec]),
+            wire.opus_bitrate_kbps,
+            wire.opus_complexity,
+            wire.opus_loss_percent,
+            wire.fallback,
+        )
+    return replace(
+        snapshot,
+        role=role,
+        leader_id=node.leader_id or None,
+        subscribed_to_leader=node.subscribed,
+        volume=Volume(node.level / bench.LEVEL_SCALE, node.muted),
+        selected_source_id=node.selected_source or None,
+        playing=node.playing,
+        codec=codec,
+        stream_codec=Codec(bench.CODECS[node.stream_codec]),
+        settings=NodeSettings(
+            node.latency_ms,
+            ChannelSelection(bench.CHANNEL_SELECTIONS[node.channel_selection])
+            if node.sink_channels == 1
+            else None,
+            ClockSyncMode(bench.CLOCK_SYNC_MODES[node.clock_sync_preference]),
+        ),
+    )

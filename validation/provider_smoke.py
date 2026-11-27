@@ -24,7 +24,9 @@ async def discover_pair(
     async with asyncio.timeout(timeout), aclosing(client.watch_nodes()) as changes:
         async for snapshots in changes:
             online = {
-                node.node_id: node for node in snapshots if node.availability is Availability.ONLINE
+                node.node_id: node
+                for node in snapshots
+                if node.availability is Availability.ONLINE and node.role is not None
             }
             if leader_id in online and follower_id in online:
                 return online[leader_id], online[follower_id]

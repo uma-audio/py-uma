@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass
 
 import pytest
@@ -16,7 +16,7 @@ from py_uma import (
     MediaKind,
     MediaOperation,
     MediaState,
-    NodeSnapshot,
+    NodeUnavailable,
     Role,
     UmaClient,
     bench,
@@ -24,7 +24,6 @@ from py_uma import (
 )
 from py_uma._generated import bridge_device_pb2 as bridge
 from py_uma._generated import conductor_control_pb2 as wire
-from py_uma._transport import AsyncTransport, StateUpdate
 
 URL = "https://player.local:8097/track.flac?signature=a%2Fb%3D"
 CLIP = "http://player.local/clip.wav"
@@ -137,11 +136,15 @@ class MediaPeer(Peer):
         self.update_requested = asyncio.Event()
         self.update_keepalive = asyncio.Event()
         self.admin = False
+        self.online = True
+        self.send_state = True
 
     async def serve(self):
         sender_required = not self.admin
         while True:
             packet, address = await asyncio.get_running_loop().sock_recvfrom(self.sock, 2048)
+            if not self.online:
+                continue
             kind, sender, payload = bench.decode_header(packet)
             assert not sender_required or sender == CLIENT_ID
             if kind == bench.SUBSCRIBE:
@@ -150,7 +153,8 @@ class MediaPeer(Peer):
                     self.update_keepalive.set()
                 self.clients[address] = request.topics
                 self.accept(address, request.session, topics=request.topics)
-                self.publish()
+                if self.send_state:
+                    self.publish()
             elif kind == bench.COMMAND:
                 request = wire.Command.FromString(payload)
                 assert request.WhichOneof("kind") == "application"
@@ -197,7 +201,16 @@ class MediaPeer(Peer):
         for address, topics in self.clients.items():
             state = wire.State(sequence=self.sequence, revision=self.sequence)
             if topics & bench.TOPICS["node"]:
-                state.node.CopyFrom(wire.Node(leader_id=self.leader_id, sink_channels=2))
+                state.node.CopyFrom(
+                    wire.Node(
+                        leader_id=self.leader_id,
+                        sink_channels=2,
+                        role=wire.ROLE_LEADER
+                        if self.leader_id == self.node_id
+                        else wire.ROLE_FOLLOWER,
+                        subscribed=self.leader_id != self.node_id,
+                    )
+                )
             if topics & bench.TOPICS["now_playing"]:
                 state.now_playing.SetInParent()
             if topics & bench.TOPICS["sources"]:
@@ -212,44 +225,32 @@ class MediaLan:
         self.stack = stack
         self.client = client
         self.speakers = {}
-        self.transport = client._active().transport
-        assert isinstance(self.transport, AsyncTransport)
-        self.transport.subscribe(self.observe)
-        self.seen = asyncio.Queue()
 
-    def observe(self, update):
-        if not isinstance(update, StateUpdate) or update.node_id not in self.speakers:
-            return
-        state = wire.State.FromString(update.payload)
-        node = self.speakers[update.node_id]
-        if node.endpoint != update.endpoint:
-            return
-        self.client._directory.bind(update.node_id, update.endpoint)
-        self.client._directory.publish(
-            NodeSnapshot(
-                update.node_id,
-                endpoint=update.endpoint,
-                availability=Availability.ONLINE,
-                role=Role.STANDALONE if state.node.leader_id == update.node_id else Role.FOLLOWER,
-                leader_id=state.node.leader_id,
-            ),
-            revision=update.revision,
-        )
-        self.seen.put_nowait(update.endpoint)
-
-    async def add(self, node_id, *, board=None):
+    def start(self, node_id, *, board=None):
         speaker = self.stack.enter_context(MediaPeer(node_id, board=board))
         old = self.speakers.get(node_id)
         if old is not None:
-            self.transport.unwatch(old.endpoint, generation=old.watch_generation)
-            self.client._directory.unbind(node_id, old.endpoint)
+            old.online = False
         self.speakers[node_id] = speaker
-        speaker.watch_generation = self.transport.watch(speaker.endpoint, expected_node_id=node_id)
         task = asyncio.create_task(speaker.serve())
         self.stack.push_async_callback(self.stop, task)
-        async with asyncio.timeout(2):
-            while await self.seen.get() != speaker.endpoint:
-                pass
+        return speaker
+
+    async def add(self, node_id, *, board=None):
+        previous = self.client._directory.observe(node_id)
+        speaker = self.start(node_id, board=board)
+        await self.client.connect(speaker.endpoint, expected_node_id=node_id, timeout=5)
+        # An alternate address may have sent State before becoming the current
+        # route. Wait for its first State after the registry has routed to it.
+        await self.client._directory.wait_for(
+            node_id,
+            after=previous.generation if previous is not None else 0,
+            predicate=lambda observation: (
+                observation.snapshot.endpoint == speaker.endpoint
+                and (previous is None or observation.watch != previous.watch)
+            ),
+            timeout=5,
+        )
         return speaker
 
     @staticmethod
@@ -257,6 +258,15 @@ class MediaLan:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+async def wait_node(client, node_id, predicate):
+    async with asyncio.timeout(5), aclosing(client.watch_nodes()) as changes:
+        async for snapshots in changes:
+            for node in snapshots:
+                if node.node_id == node_id and predicate(node):
+                    return node
+    raise AssertionError("client closed while waiting for speaker state")
 
 
 @asynccontextmanager
@@ -276,7 +286,7 @@ async def test_routing_refreshes_once_and_announcement_remains_physical():
         first.leader_id = second.node_id
         music = await client.play_music(first.node_id, URL, operation_id="track", timeout=2)
         assert music == MediaOperation(second.node_id, "track", MediaKind.MUSIC)
-        assert first.board.executions == [("play_music", "track")]
+        assert first.board.executions == [("media_status", "track"), ("play_music", "track")]
         assert second.board.starts == ["track"]
         clip = await client.announce(first.node_id, CLIP, gain=0, operation_id="clip")
         assert clip == MediaOperation(first.node_id, "clip", MediaKind.ANNOUNCEMENT)
@@ -302,24 +312,24 @@ async def test_ambiguous_start_queries_original_acceptor_despite_leader_change()
         first.omit_acks.add("play_music")
 
         def change_leader(peer, action):
-            if action == "media_status":
+            if action == "media_status" and "same" in peer.board.history:
                 peer.leader_id = second.node_id
                 peer.publish()
 
         first.board.before_action = change_leader
         music = await client.play_music(first.node_id, URL, operation_id="same", timeout=0.7)
         assert music.node_id == first.node_id
-        assert first.board.executions == [("play_music", "same"), ("media_status", "same")]
-        assert (
-            len(
-                [
-                    cmd
-                    for cmd in first.wire_requests
-                    if cmd.request_id == first.wire_requests[0].request_id
-                ]
-            )
-            > 1
+        assert first.board.executions == [
+            ("media_status", "same"),
+            ("play_music", "same"),
+            ("media_status", "same"),
+        ]
+        submit_id = next(
+            packet.request_id
+            for packet in first.wire_requests
+            if bridge.DeviceCommand.FromString(packet.application).HasField("play_music")
         )
+        assert len([cmd for cmd in first.wire_requests if cmd.request_id == submit_id]) > 1
         assert second.board.executions == []
 
 
@@ -506,8 +516,9 @@ async def test_definitive_refusal_never_retries_without_new_state_or_more_than_o
         assert second.board.executions == []
 
         def publish_follower(peer, action):
-            peer.leader_id = second.node_id
-            peer.publish()
+            if action == "play_music":
+                peer.leader_id = second.node_id
+                peer.publish()
 
         first.board.before_action = publish_follower
         second.board.refusal = wire.ACK_STATUS_NOT_LEADER, bridge.DeviceReply(error=259)
@@ -515,11 +526,11 @@ async def test_definitive_refusal_never_retries_without_new_state_or_more_than_o
             await client.play_music(first.node_id, URL, operation_id="once")
         assert refused.value.status is AckStatus.NOT_LEADER
         assert refused.value.operation.node_id == second.node_id
-        assert first.board.executions == [
+        assert [entry for entry in first.board.executions if entry[0] == "play_music"] == [
             ("play_music", "unconfirmed"),
             ("play_music", "once"),
         ]
-        assert second.board.executions == [("play_music", "once")]
+        assert second.board.executions == [("media_status", "once"), ("play_music", "once")]
 
 
 @pytest.mark.asyncio
@@ -527,7 +538,12 @@ async def test_cancelled_inflight_start_is_confirmed_with_the_original_acceptor(
     async with lan() as (client, first, second, _):
         started = asyncio.Event()
         first.omit_acks.add("play_music")
-        first.board.before_action = lambda peer, action: started.set()
+
+        def set_started(peer, action):
+            if action == "play_music":
+                started.set()
+
+        first.board.before_action = set_started
         starting = asyncio.create_task(
             client.play_music(first.node_id, URL, operation_id="cancelled-call", timeout=0.6)
         )
@@ -541,7 +557,120 @@ async def test_cancelled_inflight_start_is_confirmed_with_the_original_acceptor(
         operation = await client.play_music(first.node_id, URL, operation_id="cancelled-call")
         assert operation.node_id == first.node_id
         assert first.board.executions == [
+            ("media_status", "cancelled-call"),
             ("play_music", "cancelled-call"),
             ("media_status", "cancelled-call"),
         ]
         assert second.board.executions == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["url", "kind", "gain"])
+async def test_lost_conflict_ack_cannot_confirm_changed_arguments(change):
+    async with lan() as (client, first, _, _):
+        if change == "gain":
+            original = await client.announce(first.node_id, CLIP, operation_id="bound", gain=75)
+        else:
+            original = await client.play_music(first.node_id, URL, operation_id="bound")
+        if change == "url":
+            first.omit_acks.add("play_music")
+            attempt = client.play_music(first.node_id, URL + "&new=1", operation_id="bound")
+        else:
+            first.omit_acks.add("play_announcement")
+            attempt = client.announce(
+                first.node_id, CLIP, operation_id="bound", gain=100, timeout=0.6
+            )
+        with pytest.raises(CommandUncertain, match="does not identify") as failure:
+            await attempt
+        assert failure.value.operation.node_id == original.node_id
+        assert failure.value.operation.operation_id == original.operation_id
+        assert failure.value.status is None and failure.value.device_error is None
+        assert first.board.starts == ["bound"]
+        assert first.board.history["bound"].gain == (75 if change == "gain" else 100)
+        assert first.board.history["bound"].url == (CLIP if change == "gain" else URL)
+
+
+@pytest.mark.asyncio
+async def test_existing_remote_id_needs_ack_to_confirm_arguments():
+    async with lan() as (client, first, _, _):
+        first.board.history["other-controller"] = Operation("play_announcement", CLIP, 75)
+        first.omit_acks.add("play_announcement")
+        with pytest.raises(CommandUncertain, match="does not identify"):
+            await client.announce(
+                first.node_id,
+                CLIP,
+                operation_id="other-controller",
+                gain=100,
+                timeout=0.6,
+            )
+        assert first.board.history["other-controller"].gain == 75
+        assert first.board.starts == []
+
+
+@pytest.mark.asyncio
+async def test_refreshed_route_uses_selected_room_when_former_leader_joins_another_group():
+    async with lan() as (client, selected, former_leader, network):
+        third = await network.add(0x1919)
+        selected.leader_id = former_leader.node_id
+        selected.publish()
+        await wait_node(client, selected.node_id, lambda node: node.role is Role.FOLLOWER)
+
+        def regroup(peer, action):
+            if action == "play_music":
+                selected.leader_id = selected.node_id
+                former_leader.leader_id = third.node_id
+                former_leader.publish()
+                selected.publish()
+
+        former_leader.board.before_action = regroup
+        operation = await client.play_music(selected.node_id, URL, operation_id="track", timeout=2)
+        assert operation.node_id == selected.node_id
+        assert former_leader.board.starts == []
+        assert selected.board.starts == ["track"]
+        assert third.board.executions == []
+
+
+@pytest.mark.asyncio
+async def test_music_requires_state_from_the_selected_nodes_current_watch():
+    async with lan() as (client, selected, leader, network):
+        selected.leader_id = leader.node_id
+        selected.publish()
+        await wait_node(client, selected.node_id, lambda node: node.role is Role.FOLLOWER)
+        original = await client.play_music(selected.node_id, URL)
+        selected.online = False
+        await wait_node(
+            client, selected.node_id, lambda node: node.availability is Availability.STALE
+        )
+
+        with pytest.raises(NodeUnavailable):
+            await client.play_music(selected.node_id, URL)
+        assert leader.board.executions == [("play_music", original.operation_id)]
+
+        returned = network.start(selected.node_id)
+        returned.send_state = False
+        connecting = asyncio.create_task(
+            client.connect(returned.endpoint, expected_node_id=selected.node_id)
+        )
+        try:
+            rebound = await wait_node(
+                client,
+                selected.node_id,
+                lambda node: (
+                    node.endpoint == returned.endpoint and node.availability is Availability.ONLINE
+                ),
+            )
+            assert rebound.role is Role.FOLLOWER
+            with pytest.raises(NodeUnavailable):
+                await client.play_music(selected.node_id, URL)
+            assert leader.board.executions == [("play_music", original.operation_id)]
+            assert returned.board.executions == []
+
+            returned.send_state = True
+            returned.publish()
+            await connecting
+            replacement = await client.play_music(selected.node_id, URL)
+            assert replacement.node_id == selected.node_id
+            assert returned.board.starts == [replacement.operation_id]
+            assert (await client.media_status(original)).state is MediaState.CANCELLED
+        finally:
+            await network.stop(connecting)
