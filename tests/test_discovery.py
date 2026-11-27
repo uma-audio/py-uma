@@ -293,16 +293,23 @@ async def test_dns_multiple_ipv4_and_duplicate_instances_fail_over(mdns):
         assert registry.accepts(Update("state", second, second_generation, _NODE))
 
 
+@pytest.mark.parametrize("goodbye", [False, True])
 @pytest.mark.asyncio
-async def test_dns_wrong_version_update_withdraws_discovery_control_route(mdns):
+async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye):
     transport, nodes = Transport(), NodeDirectory()
     endpoint = Endpoint(_IP, 4055, 4070)
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Speaker", _info("Speaker"))
         await _until(lambda: bool(transport.watches))
         generation = transport.grant(endpoint)
+        if goodbye:
+            mdns.signal("Speaker", ServiceStateChange.Removed)
+            await asyncio.sleep(0)
+            assert nodes.resolve(_NODE) == endpoint
         mdns.record(
-            "Speaker", _info("Speaker", txt={**_CTL, b"cv": b"2"}), ServiceStateChange.Updated
+            "Speaker",
+            _info("Speaker", txt={**_CTL, b"cv": b"2"}),
+            ServiceStateChange.Added if goodbye else ServiceStateChange.Updated,
         )
         await _until(lambda: not transport.watches)
         with pytest.raises(NodeUnavailable):
@@ -310,6 +317,31 @@ async def test_dns_wrong_version_update_withdraws_discovery_control_route(mdns):
         assert nodes.lookup(_NODE).availability is Availability.STALE
         transport.send(Update("grant", endpoint, generation, _NODE, status="accepted", topics=15))
         assert nodes.lookup(_NODE).availability is Availability.STALE
+
+
+@pytest.mark.parametrize("other_source", ["manual", "dns"])
+@pytest.mark.asyncio
+async def test_dns_wrong_version_preserves_independent_endpoint_source(mdns, other_source):
+    transport, nodes = Transport(), NodeDirectory()
+    endpoint = Endpoint(_IP, 4055, 4070)
+    async with discovery.open_discovery(
+        _config(browse=True, zeroconf=mdns), nodes, transport
+    ) as registry:
+        mdns.record("Speaker", _info("Speaker"))
+        await _until(lambda: bool(transport.watches))
+        transport.grant(endpoint, topics=0)
+        if other_source == "manual":
+            await registry.connect(endpoint, expected_node_id=_NODE, timeout=1)
+        else:
+            mdns.record("Alias", _info("Alias"))
+            await _until(lambda: nodes.lookup(_NODE).name == "Alias")
+        mdns.record(
+            "Speaker", _info("Speaker", txt={**_CTL, b"cv": b"2"}), ServiceStateChange.Updated
+        )
+        await _until(lambda: registry._services["speaker." + _SERVICE_TYPE] == ())
+        assert nodes.resolve(_NODE) == endpoint
+        assert nodes.lookup(_NODE).availability is Availability.ONLINE
+        assert transport.removed == []
 
 
 @pytest.mark.asyncio

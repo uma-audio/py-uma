@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import socket
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Collection, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Address
@@ -242,11 +242,18 @@ class DiscoveryRegistry:
                 self._lookups.pop(key)
                 previous = self._services[key]
                 self._services[key] = candidates or ()
-                rejected = (
-                    frozenset(_address(c.endpoint) for c in previous)
-                    if candidates is None
-                    else frozenset()
-                )
+                rejected: set[_Address] = set()
+                if candidates is None:
+                    rejected.update(_address(c.endpoint) for c in previous)
+                    # A goodbye kept its verified route alive. A later incompatible
+                    # record for that same service withdraws that remaining claim.
+                    rejected.update(
+                        address
+                        for address, watch in self._watches.items()
+                        if watch.candidate is None
+                        and watch.announced_name is not None
+                        and f"{watch.announced_name}.{_SERVICE_TYPE}".lower() == key
+                    )
                 self._reconcile(rejected)
         except (NotRunningException, OSError) as exc:
             _LOGGER.debug("Could not resolve Uma service %s: %s", name, exc)
@@ -265,7 +272,7 @@ class DiscoveryRegistry:
         watch = self._watches.get(_address(candidate.endpoint))
         return watch is not None and watch.node_id == candidate.node_id
 
-    def _reconcile(self, rejected: frozenset[_Address] = frozenset()) -> None:
+    def _reconcile(self, rejected: Collection[_Address] = ()) -> None:
         desired: dict[_Address, list[_Candidate]] = {}
         for key, records in self._services.items():
             for candidate in records:
