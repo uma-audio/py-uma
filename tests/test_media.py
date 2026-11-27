@@ -336,7 +336,13 @@ async def test_ambiguous_start_queries_original_acceptor_despite_leader_change()
 @pytest.mark.asyncio
 async def test_unresolved_start_is_never_replayed_and_blocks_replacement_until_confirmed():
     async with lan() as (client, first, second, _):
-        first.omit_acks.update(("play_music", "media_status", "media_stop"))
+        first.omit_acks.update(("play_music", "media_stop"))
+
+        def lose_readbacks_after_submission(peer, action):
+            if action == "play_music":
+                peer.omit_acks.add("media_status")
+
+        first.board.before_action = lose_readbacks_after_submission
         with pytest.raises(CommandUncertain) as lost:
             await client.play_music(first.node_id, URL, operation_id="old", timeout=0.38)
         operation = lost.value.operation
@@ -351,6 +357,7 @@ async def test_unresolved_start_is_never_replayed_and_blocks_replacement_until_c
         assert second.board.starts == []
 
         first.omit_acks.clear()
+        first.board.before_action = None
         replacement = await client.play_music(first.node_id, URL, operation_id="replacement")
         assert replacement.node_id == second.node_id
         assert first.board.terminal_readbacks == ["old"]
@@ -674,3 +681,105 @@ async def test_music_requires_state_from_the_selected_nodes_current_watch():
             assert (await client.media_status(original)).state is MediaState.CANCELLED
         finally:
             await network.stop(connecting)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_kind_conflict_does_not_stop_the_announcement():
+    async with lan() as (client, first, _, network):
+        original = await client.announce(first.node_id, CLIP, operation_id="same")
+        first.omit_acks.add("play_music")
+        with pytest.raises(CommandUncertain):
+            await client.play_music(first.node_id, URL, operation_id="same", timeout=0.6)
+
+        reconnected = await network.add(first.node_id, board=first.board)
+        new = await client.play_music(reconnected.node_id, URL, operation_id="actual-music")
+        assert new.kind is MediaKind.MUSIC
+        assert ("media_stop", "same") not in reconnected.board.executions
+        assert (await client.media_status(original)).state is not MediaState.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_rebooted_watch_cannot_confirm_pending_music_by_reused_id():
+    async with lan() as (client, first, _, network):
+        first.omit_acks.add("play_music")
+
+        def drop_after_submit(peer, action):
+            if action == "play_music":
+                peer.omit_acks.add("media_status")
+
+        first.board.before_action = drop_after_submit
+        with pytest.raises(CommandUncertain) as original:
+            await client.play_music(first.node_id, URL, operation_id="reused", timeout=0.6)
+
+        # A reboot erased old operations. Another controller used that ID for a clip.
+        history = MediaBoard()
+        history.history["reused"] = Operation("play_announcement", CLIP, 100)
+        rebooted = await network.add(first.node_id, board=history)
+        with pytest.raises(CommandUncertain, match="does not identify") as recovered:
+            await client.play_music(first.node_id, URL, operation_id="reused")
+        assert recovered.value.operation == original.value.operation
+        assert (
+            await client.media_status(original.value.operation)
+        ).operation == original.value.operation
+        assert rebooted.board.executions == [
+            ("media_status", "reused"),
+            ("media_status", "reused"),
+        ]
+
+        music = await client.play_music(first.node_id, URL, operation_id="different")
+        assert music.node_id == first.node_id
+        assert ("media_stop", "reused") not in rebooted.board.executions
+        assert rebooted.board.history["reused"].state != "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_evicted_id_reused_externally_needs_current_submit_ack():
+    async with lan() as (client, first, _, _):
+        original = await client.announce(first.node_id, CLIP, operation_id="reused", gain=50)
+        first.board.history["reused"].state = "finished"
+        assert (await client.media_status(original)).state is MediaState.FINISHED
+        for index in range(8):
+            first.board.history[f"external-{index}"] = Operation(
+                "play_announcement",
+                CLIP,
+                100,
+                state="finished",
+            )
+            if len(first.board.history) > 8:
+                first.board.history.popitem(last=False)
+        with pytest.raises(CommandRejected) as evicted:
+            await client.media_status(original)
+        assert evicted.value.device_error == 261
+
+        first.board.history.popitem(last=False)
+        first.board.history["reused"] = Operation("play_announcement", CLIP, 5)
+        first.omit_acks.add("play_announcement")
+        with pytest.raises(CommandUncertain, match="does not identify"):
+            await client.announce(first.node_id, CLIP, operation_id="reused", gain=50, timeout=0.6)
+        assert first.board.history["reused"].gain == 5
+
+
+@pytest.mark.asyncio
+async def test_authoritatively_evicted_music_is_not_stopped_after_id_reuse():
+    async with lan() as (client, first, _, _):
+        original = await client.play_music(first.node_id, URL, operation_id="reused")
+        first.board.history["reused"].state = "finished"
+        for index in range(8):
+            first.board.history[f"external-{index}"] = Operation(
+                "play_announcement",
+                CLIP,
+                100,
+                state="finished",
+            )
+            if len(first.board.history) > 8:
+                first.board.history.popitem(last=False)
+        with pytest.raises(CommandRejected) as evicted:
+            await client.media_status(original)
+        assert evicted.value.device_error == 261
+        first.board.history.popitem(last=False)
+        first.board.history["reused"] = Operation("play_announcement", CLIP, 5)
+
+        replacement = await client.play_music(first.node_id, URL, operation_id="fresh")
+        assert replacement.node_id == first.node_id
+        assert ("media_stop", "reused") not in first.board.executions
+        assert first.board.history["reused"].state == "accepted"
