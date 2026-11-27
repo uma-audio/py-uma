@@ -1,0 +1,99 @@
+# J release validation
+
+Run `make validate` for the host matrix, `make validate-consumers` for upstream
+consumer validation and `make validate-release` for both phases followed by
+the live two-speaker qualification. Each invocation makes a fresh evidence
+directory. Set `EVIDENCE_DIR` to place it elsewhere. It contains command logs,
+package and source hashes, test selections and, when run, the per-room physical
+evidence.
+
+The nonphysical phases run as your UID in a Docker container with
+`--network none`. Both controller and simulated speakers use the same
+loopback-only namespace. The advertising test fixtures refuse any namespace
+with an interface other than loopback, including during a direct pytest run.
+
+## Prepare the inputs
+
+Use clean checkouts of the repos at these revisions. Initialize the original
+firmware's Conductor submodule for the CLI comparisons. Initialize the current
+firmware's Conductor, contracts and ESP-IDF submodules and ESP-IDF's Wi-Fi
+library. Actual consumer builds run in another fresh checkout under the
+evidence directory.
+
+| Environment variable | Checkout |
+| --- | --- |
+| `CONDUCTOR_SOURCE` | Conductor `c7d25692d5a092c5e50a9c0cef18b3d841f4769e` |
+| `FIRMWARE_SOURCE` | Firmware `b199d617ccff74c3aca2d4b5bdb8bf06fb8b31f3` |
+| `LEGACY_FIRMWARE_SOURCE` | Firmware `3d26eaeaecad7ae9a33a1241ec08d3eff3357b45` with Conductor `21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7` |
+| `NANOPB_SOURCE` | nanopb `cad3c18ef15a663e30e3e43e3a752b66378adec1` |
+| `PROTOC` | Absolute path to the executable in the unpacked protoc 33.5 distribution |
+
+```sh
+git -C "$LEGACY_FIRMWARE_SOURCE" submodule update --init -- ESP/conductor
+git -C "$FIRMWARE_SOURCE" submodule update --init -- ESP/conductor ESP/esp-idf contracts
+git -C "$FIRMWARE_SOURCE/ESP/esp-idf" submodule update --init -- components/esp_wifi/lib
+```
+
+Place the published files below in `ARTIFACT_DIR` (default `dist/`). Fetch each
+asset by ID through the private release repository and save it with its
+published filename. The gate checks all five SHA-256 values.
+
+| File | GitHub asset ID | SHA-256 |
+| --- | ---: | --- |
+| `py_uma-0.1.0rc1-py3-none-any.whl` | 801138727 | `12faaeb706a55c4009aae0fc2dc44dd61a40c9369d810de09e2613963c33034b` |
+| `py_uma-0.1.0rc1.tar.gz` | 801138726 | `b66eadd7324c2ad6863182203e4088ead238bf06e2fdffc23780ca42c7237ef9` |
+| `py_uma-0.1.0rc1-interop.tar.gz` | 801138733 | `168cc2799bc93ae11af9db2d6a1968505d2ef7fe96f54aeb1fcf2329940e3352` |
+| `uma_console-0.1.0rc2-py3-none-any.whl` | 801270205 | `36d5e185f26e50bbcc300c03892d761585089fae835d0b3a5ec9f5c1e9977b77` |
+| `uma_console-0.1.0rc2.tar.gz` | 801270206 | `6c2897356c068358a0da296c6b259ffac25545a69611e5260027a6f96673ec8a` |
+
+```sh
+gh api -H 'Accept: application/octet-stream' "repos/uma-audio/py-uma/releases/assets/$asset"
+docker build --build-context python314=/path/to/relocatable-cpython-3.14.10 \
+  -f validation/Dockerfile -t py-uma-validation:3.12.3-3.14.10 validation
+```
+
+The image needs both exact Python patch versions. Set `VALIDATION_IMAGE` to
+use a locally built image with the same interpreters and tools. Preload binary
+wheels for both interpreters from the core and console `requirements-dev.txt`,
+plus protobuf 6.33.5 and the hash-locked firmware HIL requirements (Python
+3.12.3). Set `WHEELHOUSE` to the wheel directory or a shell-quoted list of
+directories. Pass the pinned native dependency directories via
+`VALIDATION_CMAKE_ARGS` using `-DFETCHCONTENT_SOURCE_DIR_<NAME>=<dir>`.
+Firmware's `tools/build/fetch_sources.py unpack --cache DIR --into DIR`
+fetches and expands the pinned sources and prints those definitions. For
+consumer runs, initialize a dedicated writable `VALIDATION_PRE_COMMIT_HOME`
+using the same image and UID with
+`python3.12 pre-commit.pyz install-hooks` from the Conductor checkout during
+dependency setup. This setup step prepares tools without starting tests.
+
+## Physical qualification
+
+Use the existing leased firmware research bench with two idle, standalone
+inventory boards, their identified CMSIS-DAP probes and reachable bench
+network interfaces. Supply both exact flashed Release ELFs with DWARF.
+The bench needs OpenOCD, ARM binutils, GDB and FFmpeg. Export
+`HIL_RELEASE_LEADER`, `HIL_RELEASE_FOLLOWER`, `HIL_RELEASE_LEADER_ELF` and
+`HIL_RELEASE_FOLLOWER_ELF` and run `make validate-release`. Set the host
+`PYTHON312` and `PYTHON314` if those pinned interpreters are outside PATH.
+
+After the container passes, the host runs the actual provider in a fresh
+runtime-only environment. The firmware supervisor independently confirms
+inventory identity, image, readiness and capped volume. It measures stereo
+WAV and native FLAC on both rooms' postmix DMA, the mono announcement only in
+the follower, and level/mute applied by each amplifier. It records the original
+operation across controller process loss, validates playback and topology
+changes, stops tracked operations and verifies both restored volumes.
+
+The physical phase is pending by request. The host-only bench tests exercise
+tone discrimination, guard refusal and restoration, and lost child replies.
+They provide no physical audio or hardware qualification.
+
+## Source selection
+
+No upstream contents moved into py-uma in J. The pinned protocol schemas,
+nanopb options, C manifests, generator tests and C++ fixture are consumed
+in place. The original firmware scripts remain in their archived checkout
+for executable CLI comparison. The published package inputs and firmware
+notice are unchanged. The firmware bench additions remain with their physical
+guards, identity data and SWD tools. Row I records the ten retired HIL cases
+and their replacement checks. J adds eleven host-only firmware checks.

@@ -32,10 +32,12 @@ def isolated(phase: str, report: Path) -> None:
         "LEGACY_FIRMWARE_SOURCE": path_env("LEGACY_FIRMWARE_SOURCE"),
         "NANOPB_SOURCE": path_env("NANOPB_SOURCE"),
     }
+    container_home = report / "container-home"
+    container_home.mkdir()
     command = ["docker", "run", "--rm", "--network", "none", "--pull", "never",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-               "--user", f"{os.getuid()}:{os.getgid()}", "--tmpfs", "/validation-home:mode=1777",
-               "--env", "HOME=/validation-home", "--env", "PYTHONDONTWRITEBYTECODE=1",
+               "--user", f"{os.getuid()}:{os.getgid()}",
+               "--env", f"HOME={container_home}", "--env", "PYTHONDONTWRITEBYTECODE=1",
                "--env", f"VALIDATION_JOBS={os.environ.get('VALIDATION_JOBS', '4')}",
                "--workdir", str(core)]
     wheelhouse = [Path(value).resolve() for value in shlex.split(os.environ.get("WHEELHOUSE", ""))]
@@ -76,7 +78,8 @@ def isolated(phase: str, report: Path) -> None:
 
     command.extend((image, "/usr/bin/python3.12", "-m", "validation.release_gate",
                     phase, "--evidence", str(report / "isolated")))
-    subprocess.run(command, check=True)
+    result = subprocess.run(command)
+    require(result.returncode == 0, f"Docker {phase} phase exited {result.returncode}; see {report}")
 
 
 def main() -> None:
