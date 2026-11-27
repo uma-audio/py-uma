@@ -11,6 +11,7 @@ from zeroconf.asyncio import AsyncZeroconf
 
 from ._nodes import NodeDirectory
 from ._runtime import ClientConfig, Media, Player, Runtime, open_runtime
+from .diagnostics import Diagnostics
 from .models import (
     Artwork,
     CodecSettings,
@@ -216,11 +217,16 @@ class UmaClient:
     async def resume_music(self, operation: MediaOperation, *, timeout: float = 3.0) -> MediaStatus:
         return await self._media().resume_music(operation, timeout=timeout)
 
+    @property
+    def diagnostics(self) -> Diagnostics:
+        """Access optional diagnostics on the client's shared speaker connection."""
+        diagnostics = self._active().diagnostics
+        if diagnostics is None:
+            raise NotImplementedError("Uma diagnostics are not implemented")
+        return diagnostics
+
     async def fetch_artwork(
         self, node_id: NodeId, source_id: int, artwork: Artwork, *, timeout: float = 5.0
     ) -> bytes:
         """Fetch an image served in chunks by the speaker."""
-        diagnostics = self._active().diagnostics
-        if diagnostics is None:
-            raise NotImplementedError("Uma diagnostics are not implemented")
-        return await diagnostics.fetch_artwork(node_id, source_id, artwork, timeout=timeout)
+        return await self.diagnostics.fetch_artwork(node_id, source_id, artwork, timeout=timeout)

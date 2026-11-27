@@ -25,11 +25,13 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Any, Callable, Optional
 
 from google.protobuf.message import DecodeError, Message  # type: ignore[import-untyped]
 
 from ._generated import conductor_control_pb2
+from .bench_diagnostics import BRIDGE_DEVICE_SCHEMA, parse_device_state
 
 pb: Any = conductor_control_pb2  # protoc constructs the symbols at runtime
 
@@ -503,6 +505,11 @@ def decode_device(payload: bytes) -> Optional[dict]:
     message = _parse(pb.Device, payload)
     if message is None or not message.schema or message.part >= message.parts:
         return None
+    if message.schema == BRIDGE_DEVICE_SCHEMA:
+        try:
+            parse_device_state(message.body)
+        except ValueError:
+            return None
     return {"sequence": message.sequence, "part": message.part, "parts": message.parts, "schema": message.schema,
             "body": message.body}
 
@@ -559,7 +566,7 @@ class Subscription:
     # Whether the next cookie_required is answered at once; each keepalive allows one more.
     cookie_retry: bool = True
     sequence: Optional[int] = None  # of the last State applied; None takes the next one as is
-    topics: int = DEFAULT_TOPICS  # asked for
+    topics: int = DEFAULT_TOPICS  # requested mask
     granted: Optional[int] = None  # what the node said it sends; None until accepted
     debug: Optional[dict] = None  # the latest Debug sample
     debug_sequence: Optional[int] = None
@@ -573,6 +580,7 @@ class Subscription:
     revision: int | None = None
     device_sequences: dict[int, int] = field(default_factory=dict)
     device_part_count: int = 0
+    _sent_topics: int | None = field(default=None, init=False, repr=False)
 
     @property
     def endpoint(self) -> tuple[str, int]:
@@ -750,7 +758,7 @@ class ControlClient:
             if generation:
                 subscription.next_keepalive = 0.0
             else:
-                self._send(subscription.endpoint, self._subscribe(subscription))
+                self._send_subscribe(subscription)
             return subscription
 
     def _unwatch_endpoint(self, endpoint: tuple[str, int], generation: int) -> None:
@@ -848,23 +856,33 @@ class ControlClient:
 
     def artwork(self, address: str, port: int, source: int, revision: int, size: int,
                 timeout: float = ARTWORK_TIMEOUT, *, expected_node_id: int | None = None,
-                _generation: int = 0) -> Optional[bytes]:
+                _generation: int = 0, _deadline: float | None = None,
+                _cancelled: threading.Event | None = None) -> Optional[bytes]:
         """Fetches bounded image bytes; None when oversized, changed, malformed or timed out."""
         if size <= 0 or size > ARTWORK_MAX_BYTES:
             return None
+        if not isfinite(timeout) or timeout <= 0:
+            raise ValueError("artwork timeout must be finite and positive")
+        deadline = time.monotonic() + min(timeout, ARTWORK_TIMEOUT)
+        if _deadline is not None:
+            deadline = min(deadline, _deadline)
         endpoint = (address if _generation else socket.gethostbyname(address), port)
-        # One bounded transfer at a time; unsolicited replies never become cached images.
-        with self._artwork_lock:
-            try:
-                return self._read_artwork(endpoint, source, revision, size, timeout,
-                                          expected_node_id, _generation)
-            finally:
-                with self._lock:
-                    self._artwork_requests.clear()
-                    self._chunks.clear()
+        # Include time queued behind another transfer in the caller's budget.
+        if not self._artwork_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            return None
+        try:
+            return self._read_artwork(
+                endpoint, source, revision, size, deadline, expected_node_id, _generation, _cancelled,
+            )
+        finally:
+            with self._lock:
+                self._artwork_requests.clear()
+                self._chunks.clear()
+            self._artwork_lock.release()
 
     def _read_artwork(self, endpoint: tuple[str, int], source: int, revision: int, size: int,
-                      timeout: float, expected_node_id: int | None, generation: int) -> Optional[bytes]:
+                      deadline: float, expected_node_id: int | None, generation: int,
+                      cancelled: threading.Event | None) -> Optional[bytes]:
         with self._lock:
             subscription = self._subscriptions.get(endpoint)
             epoch = subscription.epoch if subscription is not None else None
@@ -874,10 +892,11 @@ class ControlClient:
                 return None
         offsets = list(range(0, size, ARTWORK_CHUNK_BYTES))
         received: dict[int, bytes] = {}
-        deadline = time.monotonic() + timeout
         sent_at: dict[int, float] = {}
-        while len(received) < len(offsets) and time.monotonic() < deadline:
+        while len(received) < len(offsets):
             now = time.monotonic()
+            if now >= deadline or (cancelled is not None and cancelled.is_set()):
+                return None
             in_flight = [o for o in offsets if o not in received and now - sent_at.get(o, -1.0) < ARTWORK_RETRY]
             with self._lock:
                 if not self._running or self._subscriptions.get(endpoint) is not subscription or (
@@ -894,7 +913,7 @@ class ControlClient:
                     self._send(endpoint, encode_artwork_request(self.client_id, source, length, revision, offset))
                     sent_at[offset] = now
                     in_flight.append(offset)
-            self._chunk_event.wait(0.05)
+            self._chunk_event.wait(min(0.05, max(0.0, deadline - time.monotonic())))
             self._chunk_event.clear()
             with self._lock:
                 if not self._running or self._subscriptions.get(endpoint) is not subscription or (
@@ -917,8 +936,12 @@ class ControlClient:
 
     # Internals
 
-    def _subscribe(self, subscription: Subscription) -> bytes:
-        return encode_subscribe(self.client_id, subscription.cookie, subscription.session, topics=subscription.topics)
+    def _send_subscribe(self, subscription: Subscription) -> None:
+        datagram = encode_subscribe(
+            self.client_id, subscription.cookie, subscription.session, topics=subscription.topics,
+        )
+        if self._send(subscription.endpoint, datagram):
+            subscription._sent_topics = subscription.topics
 
     def _raise_callback_error(self) -> None:
         if self._callback_error is not None:
@@ -999,7 +1022,7 @@ class ControlClient:
                         slow = subscription.last_reply == "full" or age >= OFFLINE_AFTER
                         subscription.next_keepalive = now + (5.0 if slow else KEEPALIVE)
                         subscription.cookie_retry = True
-                        self._send(subscription.endpoint, self._subscribe(subscription))
+                        self._send_subscribe(subscription)
 
     def _receive_loop(self) -> None:
         while self._running:
@@ -1070,7 +1093,7 @@ class ControlClient:
                 # Bound the immediate answer to one per keepalive period.
                 if subscription.cookie_retry:
                     subscription.cookie_retry = False
-                    self._send(subscription.endpoint, self._subscribe(subscription))
+                    self._send_subscribe(subscription)
 
     def _receive_ack(self, endpoint: tuple[str, int], subscription: Subscription | None,
                      sender: int, payload: bytes, now: float) -> None:
@@ -1168,7 +1191,7 @@ class ControlClient:
             callback = self.on_device
         elif packet_type == LOG and topics & TOPICS["log"]:
             log = decode_log(payload, _strict=strict)
-            if log is None or (strict and (not log["first_line"] or not log["lines"])):
+            if log is None or (strict and not log["lines"]):
                 return None, ()
             callback = self.on_log
             arguments = (log,)
