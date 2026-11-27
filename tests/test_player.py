@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import FrozenInstanceError
-from math import isclose
+from math import floor, isclose
 
 import pytest
 
@@ -386,6 +386,51 @@ async def test_group_volume_routes_once_and_checks_follower_physical_readback():
         assert isclose(floor.members[0].volume.level, 1 / 256, abs_tol=1 / 65535)
         assert floor.members[0].volume.muted
         assert len(leader.commands) == 2
+
+
+async def test_group_volume_confirms_ratio_after_scaling_from_the_wire_floor():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        retained = 0.3
+        leader.node.level = 19661
+        follower.node.level = bench.LEVEL_SCALE
+        group.join(follower, leader)
+        await connect(client, *group.nodes)
+
+        def report_follower(level: int) -> None:
+            follower.node.level = level
+            leader.members[follower.node_id].level = level
+            follower.changed()
+            leader.changed()
+
+        def scale(command):
+            nonlocal retained
+            target = max(command.set_group_volume.level / bench.LEVEL_SCALE, 1 / 256)
+            # Only the follower's level goes over the audio wire. The leader
+            # keeps its local fractional value across both commands.
+            retained *= target / (follower.node.level / bench.LEVEL_SCALE)
+            leader.node.level = floor(retained * bench.LEVEL_SCALE + 0.5)
+            report_follower(256 if target < 1 else 65400)
+            return pb.ACK_STATUS_OK
+
+        leader.command_hook = scale
+        quiet = await client.set_group_volume(leader.node_id, 0)
+        assert quiet.volume == Volume(77 / bench.LEVEL_SCALE, False)
+        assert client.get_node(follower.node_id).volume == Volume(256 / bench.LEVEL_SCALE, False)
+
+        restoring = asyncio.create_task(client.set_group_volume(leader.node_id, 1))
+        await commands(leader, 2)
+        await pending(restoring)  # Close to the ratio range but below the loudest target.
+        correct_leader = leader.node.level
+        leader.node.level = 21000
+        report_follower(bench.LEVEL_SCALE)
+        await pending(restoring)  # The loudest is right, but the leader's ratio is wrong.
+        leader.node.level = correct_leader
+        leader.changed()
+        restored = await restoring
+        assert restored.volume == Volume(19660 / bench.LEVEL_SCALE, False)
+        assert client.get_node(follower.node_id).volume == Volume(1, False)
+        assert len(leader.commands) == 2 and not follower.commands
 
 
 async def test_queued_flush_needs_same_revision_heartbeat_after_its_first_send():

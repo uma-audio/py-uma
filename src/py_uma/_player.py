@@ -347,23 +347,38 @@ class PlayerControl:
         members_online = {member_id for member_id in known if self._current(member_id) is not None}
         loudest = max([leader.volume.level, *(volume.level for volume in known.values())])
         target = max(wire / bench.LEVEL_SCALE, 1 / 256)
+        step = 1 / bench.LEVEL_SCALE
 
-        def expected(previous: float) -> float:
-            return target * previous / loudest if loudest else target
+        # The leader keeps a float behind the quantized State. Uncertainty in
+        # the old numerator and loudest level grows when a quiet group scales up.
+        minimum_loudest = max(0, loudest - step)
+        maximum_loudest = min(1, loudest + step)
+
+        def limits(previous: float) -> tuple[float, float]:
+            lower = target * max(0, previous - step) / maximum_loudest
+            upper = (
+                target * min(1, (previous + step) / minimum_loudest) if minimum_loudest else target
+            )
+            return lower - step, upper + step
+
+        leader_min, leader_max = limits(leader.volume.level)
+        member_limits = {member_id: limits(volume.level) for member_id, volume in known.items()}
 
         def matches(node: NodeSnapshot) -> bool:
             if (
                 node.role not in (Role.STANDALONE, Role.LEADER)
                 or node.volume is None
                 or node.members is None
-                or abs(node.volume.level - leader_level) > 1 / bench.LEVEL_SCALE
+                or not leader_min <= node.volume.level <= leader_max
             ):
                 return False
+            observed_loudest = node.volume.level
             reports = {member.node_id: member.volume for member in node.members}
-            for member_id, level in member_levels.items():
+            for member_id, (minimum, maximum) in member_limits.items():
                 report = reports.get(member_id)
-                if report is None or abs(report.level - level) > 1 / bench.LEVEL_SCALE:
+                if report is None or not minimum <= report.level <= maximum:
                     return False
+                observed_loudest = max(observed_loudest, report.level)
                 if member_id in members_online:
                     observation = self._fresh(member_id, ack)
                     if (
@@ -372,10 +387,8 @@ class PlayerControl:
                         or observation.snapshot.volume != report
                     ):
                         return False
-            return True
+            return abs(observed_loudest - target) <= step
 
-        leader_level = expected(leader.volume.level)
-        member_levels = {member_id: expected(volume.level) for member_id, volume in known.items()}
         message = bench.pb.SetGroupVolume(level=wire)
         ack = await self._send(
             leader.node_id,

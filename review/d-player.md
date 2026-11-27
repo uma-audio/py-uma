@@ -22,7 +22,9 @@ from the upstream repositories. The Conductor source references are pinned at
 - The group volume request goes to the leader once. The loudest known speaker reaches
   the target with a 1/256 floor. Other known volumes scale proportionately. Readbacks
   include the leader's follower reports and fresh physical observations for reachable
-  followers with reported volume. [Group volume](https://github.com/uma-audio/conductor/blob/21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7/docs/protocol.md#volume).
+  followers with reported volume. Ratio bounds account for the leader's retained
+  float precision when it scales up from low wire levels.
+  [Group volume](https://github.com/uma-audio/conductor/blob/21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7/docs/protocol.md#volume).
 - Forwarded source playback is confirmed on the leader. A forwarded skip requires
   observable track metadata to change after dispatch because Conductor provides no
   leader Ack to the controller. Metadata-free forwarded skips can remain uncertain.
@@ -38,4 +40,4 @@ heartbeats and reboot, external topology and track changes, presence, coalescing
 member and group volume, capabilities, priority, codec, settings and flush.
 
 Ruff, mypy and pytest passed on Python 3.12.3 and 3.14.10. The test runs required
-the pinned native Conductor fixture and each passed 109 tests and two subtests.
+the pinned native Conductor fixture and each passed 110 tests and two subtests.
