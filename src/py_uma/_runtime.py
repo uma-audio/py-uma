@@ -131,8 +131,9 @@ class Runtime:
 @asynccontextmanager
 async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncIterator[Runtime]:
     """Open the shared Conductor transport in the client's runtime scope."""
+    from ._media import DeviceMedia
     from ._transport import AsyncTransport
 
     async with AsyncExitStack() as stack:
         transport = await stack.enter_async_context(AsyncTransport.open(config.installation_id))
-        yield Runtime(transport=transport)
+        yield Runtime(transport=transport, media=DeviceMedia(transport, nodes))
