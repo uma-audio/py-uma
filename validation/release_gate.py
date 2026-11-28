@@ -143,6 +143,14 @@ class Gate:
         self.assets = path_env("ARTIFACT_DIR", ROOT / "dist")
         self.conductor = path_env("CONDUCTOR_SOURCE", ROOT.parent / "conductor")
         self.firmware = path_env("FIRMWARE_SOURCE", ROOT.parent / "firmware")
+        # Firmware #130 renames the wrapper and adds ESPHome to its generated outputs.
+        wrapper = "generate_device"
+        self.bridge_outputs: tuple[str, ...] = ("main/Diagnostics/generated",)
+        if git(self.firmware, "ls-tree", "HEAD", str(BRIDGE / "tools/generate_proto.py")):
+            wrapper = "generate_proto"
+            self.bridge_outputs += ("main/EspHome/generated",)
+        self.bridge_generator = f"tools/{wrapper}.py"
+        self.bridge_generator_test = f"tests/test_{wrapper}.py"
         self.legacy = path_env("LEGACY_FIRMWARE_SOURCE")
         self.protoc = path_env("PROTOC", shutil.which("protoc"))
         self.nanopb = path_env("NANOPB_SOURCE")
@@ -276,7 +284,7 @@ class Gate:
         self.run("conductor-c-manifest", [python, "-I",
                  self.conductor / "tools/proto/generate.py", "--check"])
         self.run("bridge-c-manifest", [python, "-I",
-                 self.firmware / BRIDGE / "tools/generate_device.py", "--check"])
+                 self.firmware / BRIDGE / self.bridge_generator, "--check"])
 
     def host(self, interpreters: dict[str, Path]) -> Path:
         legacy_conductor = self.legacy / "ESP/conductor"
@@ -457,8 +465,7 @@ def archives(gate: Gate, python: Path) -> None:
     for label, before, after, tool, outputs in (
         ("conductor", gate.conductor, conductor_copy, "tools/proto/generate.py",
          ("src/generated", "third_party/nanopb")),
-        ("bridge", gate.firmware / BRIDGE, bridge_copy, "tools/generate_device.py",
-         ("main/Diagnostics/generated",)),
+        ("bridge", gate.firmware / BRIDGE, bridge_copy, gate.bridge_generator, gate.bridge_outputs),
     ):
         generator = after / tool
         gate.run(f"{label}-regen", [python, "-I", generator, "--protoc", gate.protoc,
@@ -494,7 +501,7 @@ def retired_references(gate: Gate) -> None:
                                  f"{retired_modules}|{retired_wheel}|{pattern}", "--"],
                                 capture_output=True, text=True, timeout=30)
         require(result.returncode in (0, 1), result.stderr)
-        permitted = {"tools/proto/test_generate.py", str(BRIDGE / "tests/test_generate_device.py")}
+        permitted = {"tools/proto/test_generate.py", str(BRIDGE / gate.bridge_generator_test)}
         active = [line for line in result.stdout.splitlines()
                   if line.partition(":")[0] not in permitted]
         require(not active, f"active retired paths/imports in {source}: {active}")
@@ -558,7 +565,7 @@ def consumers(gate: Gate, python: Path) -> Path:
     archives(gate, tools)
     for label, test, success in (
         ("conductor-generator-tests", gate.conductor / "tools/proto/test_generate.py", "Ran 6 tests"),
-        ("bridge-generator-tests", gate.firmware / BRIDGE / "tests/test_generate_device.py",
+        ("bridge-generator-tests", gate.firmware / BRIDGE / gate.bridge_generator_test,
          "Bridge generator wrapper checks passed."),
         ("firmware-spkr-log-ids", gate.firmware / BRIDGE / "tests/test_stm32_log_ids.py", "Ran 1 test"),
     ):
