@@ -20,24 +20,25 @@ from xml.etree import ElementTree
 from validation.network_isolation import require_isolated_network
 
 ROOT = Path(__file__).resolve().parents[1]
-CONDUCTOR = "c7d25692d5a092c5e50a9c0cef18b3d841f4769e"
+CONDUCTOR = "fdeb81d18f60b864032a72a9199df38fc582cc17"
 LEGACY_CONDUCTOR = "21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7"
 LEGACY_FIRMWARE = "3d26eaeaecad7ae9a33a1241ec08d3eff3357b45"
-FIRMWARE = "b199d617ccff74c3aca2d4b5bdb8bf06fb8b31f3"
+FIRMWARE = "9be402f5c9f2800ee7db30c94c72bfb0d5039870"
 NANOPB = "cad3c18ef15a663e30e3e43e3a752b66378adec1"
-CORE = "py_uma-0.1.0rc1"
-CONSOLE = "uma_console-0.1.0rc2"
+CORE_VERSION = "0.1.0rc2"
+CORE = f"py_uma-{CORE_VERSION}"
+CONSOLE = "uma_console-0.1.0rc3"
 ASSETS = {
-    f"{CORE}-py3-none-any.whl": (801138727,
-        "12faaeb706a55c4009aae0fc2dc44dd61a40c9369d810de09e2613963c33034b"),
-    f"{CORE}.tar.gz": (801138726,
-        "b66eadd7324c2ad6863182203e4088ead238bf06e2fdffc23780ca42c7237ef9"),
-    f"{CORE}-interop.tar.gz": (801138733,
-        "168cc2799bc93ae11af9db2d6a1968505d2ef7fe96f54aeb1fcf2329940e3352"),
-    f"{CONSOLE}-py3-none-any.whl": (801270205,
-        "36d5e185f26e50bbcc300c03892d761585089fae835d0b3a5ec9f5c1e9977b77"),
-    f"{CONSOLE}.tar.gz": (801270206,
-        "6c2897356c068358a0da296c6b259ffac25545a69611e5260027a6f96673ec8a"),
+    f"{CORE}-py3-none-any.whl": (804628943,
+        "50a4f9a9d79eb3770341cc64f078f4615eefc1a818375e26beda3adf796ab2a0"),
+    f"{CORE}.tar.gz": (804628941,
+        "4cbbdeece612a2b7516982755806caa68a0cc1ea874eeeaeb7e2c1465b1738b7"),
+    f"{CORE}-interop.tar.gz": (804628944,
+        "285ef72d3578ad41f5aae2176dc87e9d5477671e58b529c0753e4881d25018a8"),
+    f"{CONSOLE}-py3-none-any.whl": (804639856,
+        "545a914ac46ba9b96bd4f2fee6db486bfb01bef48697e8176c05c3c2d5f449ae"),
+    f"{CONSOLE}.tar.gz": (804639857,
+        "4fa62f4ef71160e177d288e3153acb9d8b72c0ff2d7e283b0ce0b24236f65c52"),
 }
 CONSOLE_PROJECT = ROOT / "tools" / "uma_console"
 BRIDGE = Path("ESP/esp32-comms-bridge")
@@ -72,6 +73,24 @@ MOVED_HIL = {
         "test_the_state_reads_ethernet_fields_from_the_wire",
     ),
 }
+RETURNED_HIL = {
+    "test_bench_helpers.py": (
+        *MOVED_HIL["test_node_values.py"],
+        "test_watch_requires_debug_at_the_requested_endpoint",
+        "test_missing_endpoint_and_freshness_cutoff",
+        "test_a_refusal_needs_a_full_reply_and_no_admission[full-False-True]",
+        "test_a_refusal_needs_a_full_reply_and_no_admission[cookie_required-False-False]",
+        "test_a_refusal_needs_a_full_reply_and_no_admission[accepted-True-False]",
+        "test_a_refusal_needs_a_full_reply_and_no_admission[full-True-False]",
+        "test_join_readback_requires_subscription_lock_and_the_right_leader",
+    ),
+    "test_bench_media.py": (
+        "test_fixtures_keep_stereo_pcm_and_make_a_quieter_mono_clip",
+        "test_finite_flac_preserves_whole_blocks_and_live_flags",
+        "test_operation_wait_stops_at_a_terminal_outcome_and_reports_last_value",
+    ),
+}
+RETURNED_HIL_IDS = {f"tests/{path}::{name}" for path, names in RETURNED_HIL.items() for name in names}
 MOVED_DEVICE = (
     "test_imports_without_the_bench_package",
     "test_actions_have_explicit_presence_including_false",
@@ -282,7 +301,7 @@ class Gate:
             self.run(f"mypy-{series}", [test, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"mypy-{series}"], cwd=ROOT)
             wheel, sdist = self.package(test, series, ROOT, CORE)
-            self.pytest(test, f"core-{series}", [ROOT / "tests"], 207, fixture=fixture,
+            self.pytest(test, f"core-{series}", [ROOT / "tests"], 195, fixture=fixture,
                         path=test_paths)
             self.pytest(test, f"native-interop-{series}", [ROOT / "tests/test_conductor_control.py"],
                         35, fixture=fixture, path=test_paths)
@@ -316,13 +335,11 @@ class Gate:
                         [ROOT / "tests/test_device_control_client.py"], 15)
             self.pytest(console, f"installed-golden-cli-{series}",
                         [ROOT / "validation/test_console_bridge_state.py",
-                         ROOT / "tests/test_bench_state.py"], 6, console=True)
-            self.pytest(console, f"portable-hil-{series}", [
-                f"{ROOT}/tests/test_bench_helpers.py::{MOVED_HIL['test_node_values.py'][0]}",
-                f"{ROOT}/tests/test_bench_helpers.py::{MOVED_HIL['test_node_values.py'][1]}",
+                         ROOT / "tests/test_device_state.py"], 6, console=True)
+            self.pytest(console, f"installed-trace-parity-{series}", [
                 f"{CONSOLE_PROJECT}/tests/test_cli.py::test_trace_udp_two_speakers_deduplication_and_missing_address",
                 f"{CONSOLE_PROJECT}/tests/test_cli.py::test_trace_http_is_persistent_and_recovers_from_bad_response",
-            ], 4, path=test_paths, console=True)
+            ], 2, path=test_paths, console=True)
         return self.report / "runtime-314/bin/python"
 
     def minimum_requirements(self) -> Path:
@@ -340,8 +357,9 @@ def inspect_console_archive(wheel: Path, sdist: Path) -> None:
         scripts = archive.read(f"{CONSOLE}.dist-info/entry_points.txt").decode()
     require(all(name.startswith(("uma_console/", f"{CONSOLE}.dist-info/")) for name in names),
             "console wheel contains an unexpected package or file")
+    expected_dependencies = {f"py-uma=={CORE_VERSION}", "textual==8.2.8"}
     require(metadata["Requires-Python"] == ">=3.12"
-            and set(metadata.get_all("Requires-Dist", [])) == {"py-uma==0.1.0rc1", "textual==8.2.8"},
+            and set(metadata.get_all("Requires-Dist", [])) == expected_dependencies,
             "unexpected console metadata")
     actual = {line.strip() for line in scripts.splitlines() if "=" in line}
     expected = {f"uma-{command} = uma_console.{module}:main" for command, module in {
@@ -391,26 +409,33 @@ def hil_collection(gate: Gate, python: Path, collected: str,
                    env: dict[str, str]) -> None:
     moved = {f"tests/{path}::{name}" for path, names in MOVED_HIL.items() for name in names}
     bench = {f"tests/test_provider_release.py::{name}" for name in BENCH_CASES}
+    added = bench | RETURNED_HIL_IDS
     host = gate.run("hil-host-selection", [python, "-m", "pytest", "--collect-only", "-q",
                     "-m", "host"], cwd=gate.firmware / "tools/hil", env=env)
-    for scope, output, count, retired, original in (
+    for scope, output, count, retired, original, baseline in (
         ("host", host, 1501, "82969844f84a86c780efb3f7ca955d3b08ef488e553666abd4dc0ca216c93891",
-         "74009b741609cca46ea2a5b986b441d614055dade99a3e31b805203daaa1413f"),
+         "74009b741609cca46ea2a5b986b441d614055dade99a3e31b805203daaa1413f",
+         "1d97bdac33b6f3b53c52fad00bf4892b5d1f4fdd973f634532350f988178c2e3"),
         ("all", collected, 1768, "fd95b4ab6ec43fb36ca85d64086a255923f9e2640b6b1d19bbe2742d9fa71391",
-         "e5e4718c5ac4f03aac8a18ff5375f7d2300ab672411e24fc89e3eaf55663992c"),
+         "e5e4718c5ac4f03aac8a18ff5375f7d2300ab672411e24fc89e3eaf55663992c",
+         "bac1b8e3a4414e97f1f17e9382ce0d1a553180ef9519e0b27e3a625a9dff4a7f"),
     ):
         cases = output.split("\n")
         ids = [line for line in cases if line.startswith("tests/") and "::" in line]
         selected = set(ids)
-        require(len(ids) == len(selected) == count + len(bench) and bench <= selected,
-                f"HIL {scope} selection size or J test names differ")
-        retained = selected - bench
+        require(len(ids) == len(selected) == count + len(added) and added <= selected,
+                f"HIL {scope} selection size or added test names differ")
+        before_return = selected - RETURNED_HIL_IDS
+        require(names_digest(before_return) == baseline,
+                f"HIL {scope} selection differs from J after removing the returned cases")
+        retained = before_return - bench
         require(not selected & moved and names_digest(retained) == retired
                 and names_digest(retained | moved) == original,
                 f"HIL {scope} cases do not match A with only the ten migrated cases removed")
         (gate.report / f"hil-{scope}-ids.txt").write_text("\n".join(sorted(selected)) + "\n")
         gate.record(hil_selection=scope, count=len(selected), sha256=names_digest(selected),
-                    before_retirement_sha256=original, retired=sorted(moved), added=sorted(bench))
+                    before_retirement_sha256=original, before_return_sha256=baseline,
+                    retired=sorted(moved), added=sorted(added), returned=sorted(RETURNED_HIL_IDS))
 
 
 def archives(gate: Gate, python: Path) -> None:
@@ -449,6 +474,9 @@ def archives(gate: Gate, python: Path) -> None:
 
 
 def retired_references(gate: Gate) -> None:
+    retired_modules = (r"py_uma\.bench(_diagnostics|_helpers|_media)?\b|"
+                       r"from py_uma import [[:alnum:]_, (]*\bbench(_diagnostics|_helpers|_media)?\b")
+    retired_wheel = r"py[_-]uma[-=]+0\.1\.0rc1\b"
     for source, pattern, retired in (
         (gate.conductor, r"tools/cli/|import conductor_control\b|conductor_control_pb2\.py",
          ("tools/cli",)),
@@ -462,7 +490,8 @@ def retired_references(gate: Gate) -> None:
     ):
         require(not git(source, "ls-files", "--", *retired), f"retired paths in {source}")
         # Existing migration tests name the old paths explicitly to reject their return.
-        result = subprocess.run(["git", "-C", source, "grep", "-nI", "-E", pattern, "--"],
+        result = subprocess.run(["git", "-C", source, "grep", "-nI", "-E",
+                                 f"{retired_modules}|{retired_wheel}|{pattern}", "--"],
                                 capture_output=True, text=True, timeout=30)
         require(result.returncode in (0, 1), result.stderr)
         permitted = {"tools/proto/test_generate.py", str(BRIDGE / "tests/test_generate_device.py")}
@@ -549,7 +578,7 @@ def consumers(gate: Gate, python: Path) -> Path:
              timeout=1800)
     native_tests(gate, build)
     host = gate.run("make-test-hil-host", [*make, "test-hil-host"], cwd=gate.firmware, env=env)
-    expected_host = 1501 + len(BENCH_CASES)
+    expected_host = 1501 + len(BENCH_CASES) + len(RETURNED_HIL_IDS)
     require(re.search(rf"^{expected_host} passed\b", host, re.M)
             and not re.search(r"\b\d+ (skipped|xfailed|xpassed|failed)\b", host),
             f"HIL host run must pass all {expected_host} selected cases")
