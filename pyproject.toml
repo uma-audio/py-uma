@@ -11,13 +11,21 @@ requires-python = ">=3.12"
 dependencies = [
     "protobuf>=6.33.5,<8",
     "zeroconf>=0.151.5,<1",
+    "textual==8.2.8",
 ]
 
+[project.scripts]
+uma-console = "uma_console.app:main"
+uma-device-control = "uma_console.device_control:main"
+uma-conductor-monitor = "uma_console.conductor_monitor:main"
+uma-audio-trace = "uma_console.audio_trace:main"
+uma-bridge-state = "uma_console.bridge_state:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/py_uma"]
+packages = ["src/py_uma", "tools/uma_console/src/uma_console"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["README.md", "pyproject.toml", "src/py_uma"]
+only-include = ["README.md", "pyproject.toml", "src/py_uma", "tools/uma_console/src/uma_console", "tools/uma_console/FIRMWARE-LICENSE"]
 
 [tool.pytest.ini_options]
 minversion = "9.2"

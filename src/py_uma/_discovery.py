@@ -229,6 +229,9 @@ class DiscoveryRegistry:
         self._reconcile()
 
     async def _resolve_service(self, service_type: str, name: str, key: str) -> None:
+        # Cached records can resolve synchronously with eager tasks. Let
+        # _service_event register this lookup before handling its result.
+        await asyncio.sleep(0)
         assert self._zeroconf is not None
 
         async def resolve() -> tuple[_Candidate, ...] | None:

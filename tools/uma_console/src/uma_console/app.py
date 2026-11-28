@@ -170,8 +170,9 @@ class UmaConsole(App[None]):
         self._show_selection()
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key.value is not None:
-            self._selected_id = int(event.row_key.value, 16)
+        row_key = event.row_key
+        if row_key is not None and row_key.value is not None:
+            self._selected_id = int(row_key.value, 16)
             self._show_selection()
 
     def _show_selection(self) -> None:

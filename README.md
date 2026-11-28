@@ -112,7 +112,18 @@ carries the operation handle so the provider can query that speaker later.
 
 ## Operator console
 
-The separate `uma-console` package provides these commands once installed.
+For local development, install the repository and start the console:
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install -e .
+uma-console
+```
+
+Use arrow keys to select a speaker, Tab to move between controls, and Q to quit.
+Use `uma-console --no-discovery` for manual connections. The separate
+`uma-console` package also provides the console and these commands.
 
 | Command | Purpose |
 | --- | --- |

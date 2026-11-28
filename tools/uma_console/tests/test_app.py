@@ -1,6 +1,7 @@
 """Drive the Textual app with real keyboard and mouse events over loopback UDP."""
 
 import asyncio
+import json
 import socket
 from collections import defaultdict
 
@@ -30,7 +31,7 @@ async def fill(pilot, widget, value):
 
 
 @pytest.mark.asyncio
-async def test_pilot_discovers_connects_controls_and_releases():
+async def test_pilot_discovers_connects_controls_and_releases(monkeypatch, tmp_path):
     boards = defaultdict(MediaBoard)
 
     def application(node, payload):
@@ -44,6 +45,14 @@ async def test_pilot_discovers_connects_controls_and_releases():
         leader.node.name, follower.node.name = "Kitchen [A]", "Studio"
         manual.node.name = "Manual"
         follower.core_topics |= pb.TOPIC_MONITOR | pb.TOPIC_LOG
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        app_data = tmp_path / "audio.uma.app"
+        app_data.mkdir()
+        speaker_names = json.dumps({f"{follower.node_id:016x}": "Local nickname"})
+        (app_data / "shared_preferences.json").write_text(
+            json.dumps({"conductor.speakerNames": speaker_names}),
+            encoding="utf-8",
+        )
 
         async with group.advertise() as zeroconf:
             app = UmaConsole(UmaClient(zeroconf=zeroconf))
@@ -93,6 +102,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
 
                 await until(lambda: contains(leader) and contains(follower))
                 assert not contains(manual)
+                assert table.get_cell(f"{follower.node_id:016x}", "name").plain == "Studio"
                 await select_node(leader)
                 assert "standalone" in displayed("speaker-state")
                 assert table.get_cell(f"{leader.node_id:016x}", "name").plain == "Kitchen [A]"
@@ -218,11 +228,17 @@ async def test_pilot_manual_connection_timeout_reports_destination():
         host, port = silent.getsockname()
         app = UmaConsole(UmaClient(discover=False))
         async with app.run_test(size=(80, 24)) as pilot:
+            table = app.query_one("#speakers", DataTable)
+            assert table.has_focus
+            assert table.row_count == 0
+            await pilot.press("up")
+            assert app.query_one("#speaker-state", Static).content == "Waiting for speakers…"
+
             await fill(pilot, "host", host)
             await fill(pilot, "port", str(port))
             assert await pilot.click("#connect")
             feedback = app.query_one("#feedback", Static)
             expected = f"Connection to {host}:{port} timed out."
             await until(lambda: feedback.content == expected, timeout=10)
-            assert not app.query_one("#speakers", DataTable).row_count
+            assert table.row_count == 0
             await pilot.press("q")

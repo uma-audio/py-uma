@@ -148,12 +148,18 @@ async def mdns(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
+async def test_cached_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
     transport, nodes = Transport(), NodeDirectory()
     endpoint = Endpoint(_IP, 4055, 4070)
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
-        mdns.record("Sound Room", _info("Sound Room", addresses=(_IP, "2001:db8::2")))
-        await _until(lambda: bool(transport.watches))
+        loop = asyncio.get_running_loop()
+        previous_factory = loop.get_task_factory()
+        loop.set_task_factory(asyncio.eager_task_factory)
+        try:
+            mdns.record("Sound Room", _info("Sound Room", addresses=(_IP, "2001:db8::2")))
+            await _until(lambda: bool(transport.watches))
+        finally:
+            loop.set_task_factory(previous_factory)
         assert transport.installed == [(endpoint, 1, _NODE, 15)]
         transport.grant(endpoint, node_id=0xB2)
         transport.grant(endpoint, status="cookie_required")
