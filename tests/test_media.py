@@ -19,7 +19,7 @@ from py_uma import (
     NodeUnavailable,
     Role,
     UmaClient,
-    bench,
+    conductor,
     device_control,
 )
 from py_uma._generated import bridge_device_pb2 as bridge
@@ -145,9 +145,9 @@ class MediaPeer(Peer):
             packet, address = await asyncio.get_running_loop().sock_recvfrom(self.sock, 2048)
             if not self.online:
                 continue
-            kind, sender, payload = bench.decode_header(packet)
+            kind, sender, payload = conductor.decode_header(packet)
             assert not sender_required or sender == CLIENT_ID
-            if kind == bench.SUBSCRIBE:
+            if kind == conductor.SUBSCRIBE:
                 request = wire.Subscribe.FromString(payload)
                 if address in self.clients and self.update_requested.is_set():
                     self.update_keepalive.set()
@@ -155,7 +155,7 @@ class MediaPeer(Peer):
                 self.accept(address, request.session, topics=request.topics)
                 if self.send_state:
                     self.publish()
-            elif kind == bench.COMMAND:
+            elif kind == conductor.COMMAND:
                 request = wire.Command.FromString(payload)
                 assert request.WhichOneof("kind") == "application"
                 self.wire_requests.append(request)
@@ -184,7 +184,7 @@ class MediaPeer(Peer):
                 if action_name not in self.omit_acks:
                     self.send(
                         address,
-                        bench.ACK,
+                        conductor.ACK,
                         wire.Ack(
                             request_id=request.request_id,
                             status=status,
@@ -192,7 +192,7 @@ class MediaPeer(Peer):
                             application=reply.SerializeToString(),
                         ),
                     )
-            elif kind == bench.UNSUBSCRIBE:
+            elif kind == conductor.UNSUBSCRIBE:
                 self.clients.pop(address, None)
                 self.last_rpc.pop(address, None)
 
@@ -200,7 +200,7 @@ class MediaPeer(Peer):
         self.sequence += 1
         for address, topics in self.clients.items():
             state = wire.State(sequence=self.sequence, revision=self.sequence)
-            if topics & bench.TOPICS["node"]:
+            if topics & conductor.TOPICS["node"]:
                 state.node.CopyFrom(
                     wire.Node(
                         leader_id=self.leader_id,
@@ -211,13 +211,13 @@ class MediaPeer(Peer):
                         subscribed=self.leader_id != self.node_id,
                     )
                 )
-            if topics & bench.TOPICS["now_playing"]:
+            if topics & conductor.TOPICS["now_playing"]:
                 state.now_playing.SetInParent()
-            if topics & bench.TOPICS["sources"]:
+            if topics & conductor.TOPICS["sources"]:
                 state.sources.SetInParent()
-            if topics & bench.TOPICS["group"]:
+            if topics & conductor.TOPICS["group"]:
                 state.group.SetInParent()
-            self.send(address, bench.STATE, state)
+            self.send(address, conductor.STATE, state)
 
 
 class MediaLan:

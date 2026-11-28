@@ -15,7 +15,7 @@ import types
 import unittest
 from unittest import mock
 
-from py_uma import bench as cc
+from py_uma import conductor as cc
 from py_uma._generated import conductor_control_pb2 as pb
 
 

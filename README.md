@@ -7,11 +7,11 @@ Python 3.12+ library for local control of Uma speakers.
 Sign in to GitHub CLI with `gh auth login --hostname github.com` using an account
 with read access to `uma-audio/py-uma`. Set `UMA_WHEEL_ASSET_ID` and
 `UMA_WHEEL_SHA256` to the wheel asset ID and SHA-256 recorded for the private
-`v0.1.0rc1` prerelease. Download to a fresh directory and install in the
+`v0.1.0rc2` prerelease. Download to a fresh directory and install in the
 provider's Python environment. [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
 
 ```sh
-wheel=py_uma-0.1.0rc1-py3-none-any.whl
+wheel=py_uma-0.1.0rc2-py3-none-any.whl
 (
     set -o noclobber
     gh api --hostname github.com -H 'Accept: application/octet-stream' \
@@ -124,7 +124,9 @@ The separate `uma-console` package provides these commands once installed.
 ## Development
 
 `python -m pip install -r requirements-dev.txt` installs the pinned host tools.
-Run `make validate` for lint, type and host tests. The core operator API is
-`py_uma.device_control`.
+Run `make validate` for lint, type and host tests. Use `py_uma.conductor` for
+synchronous Conductor control, `py_uma.device_state` to decode bridge state,
+and `py_uma.device_control` for operator commands. The firmware HIL suite owns
+bench readbacks and media fixtures.
 Canonical protocol schemas and the native interoperability fixture live in the
 source repositories recorded in `py_uma/_generated/source-pins.toml`.

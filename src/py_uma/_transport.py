@@ -12,7 +12,7 @@ from ipaddress import IPv4Address
 from math import isfinite
 from typing import ClassVar, Literal
 
-from . import bench
+from . import conductor
 from ._runtime import CommandAck
 from .errors import AckStatus, CommandUncertain, NodeUnavailable
 from .models import Availability, Endpoint, NodeId
@@ -64,10 +64,10 @@ class SampleUpdate(_PeerUpdate):
 type TransportUpdate = GrantUpdate | LivenessUpdate | StateUpdate | SampleUpdate
 
 _SAMPLE_KINDS: dict[int, SampleKind] = {
-    bench.DEBUG: "debug",
-    bench.MONITOR: "monitor",
-    bench.DEVICE: "device",
-    bench.LOG: "log",
+    conductor.DEBUG: "debug",
+    conductor.MONITOR: "monitor",
+    conductor.DEVICE: "device",
+    conductor.LOG: "log",
 }
 
 
@@ -89,13 +89,13 @@ class AsyncTransport:
 
     def __init__(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self._client: bench.ControlClient
+        self._client: conductor.ControlClient
         self._watches: dict[tuple[str, int], _Watch] = {}
         self._generation = 0
         self._artwork_lane = asyncio.Lock()
         self._callbacks: dict[Callable[[TransportUpdate], None], None] = {}
         self._lanes: dict[NodeId, _Lane] = {}
-        self._workers: dict[asyncio.Task[CommandAck], bench._Dispatch] = {}
+        self._workers: dict[asyncio.Task[CommandAck], conductor._Dispatch] = {}
         self._closing: asyncio.Task[None] | None = None
 
     @classmethod
@@ -103,7 +103,7 @@ class AsyncTransport:
     async def open(cls, installation_id: NodeId) -> AsyncIterator[AsyncTransport]:
         transport = cls()
         startup = asyncio.create_task(asyncio.to_thread(
-            bench.ControlClient, client_id=installation_id, _on_update=transport._on_wire_update
+            conductor.ControlClient, client_id=installation_id, _on_update=transport._on_wire_update
         ))
         try:
             transport._client = await asyncio.shield(startup)
@@ -139,7 +139,7 @@ class AsyncTransport:
         await asyncio.gather(*active, return_exceptions=True)
 
     def watch(self, endpoint: Endpoint, *, expected_node_id: NodeId | None = None,
-              topics: int = bench.STATE_TOPICS) -> int:
+              topics: int = conductor.STATE_TOPICS) -> int:
         """Watch a resolved IPv4 endpoint and return the generation of this watch."""
         if self._closing is not None:
             raise RuntimeError("transport is closed")
@@ -186,7 +186,7 @@ class AsyncTransport:
 
         return unsubscribe
 
-    def _on_wire_update(self, subscription: bench.Subscription, packet_type: int, payload: bytes,
+    def _on_wire_update(self, subscription: conductor.Subscription, packet_type: int, payload: bytes,
                         now: float) -> None:
         # Runs under the engine lock. Copy the observation before the next packet arrives.
         host, port = subscription.endpoint
@@ -194,13 +194,13 @@ class AsyncTransport:
         peer = (endpoint, subscription.generation, subscription.node_id, now,
                 subscription.epoch, subscription.session)
         update: TransportUpdate
-        if packet_type == bench._LIVENESS:
+        if packet_type == conductor._LIVENESS:
             update = LivenessUpdate(*peer, Availability(subscription.availability))
-        elif packet_type == bench.SUBSCRIBE_REPLY:
+        elif packet_type == conductor.SUBSCRIBE_REPLY:
             update = GrantUpdate(
                 *peer, subscription.last_reply, subscription.granted, subscription._sent_topics,
             )
-        elif packet_type == bench.STATE:
+        elif packet_type == conductor.STATE:
             state = subscription.state
             assert state is not None
             update = StateUpdate(*peer, state["sequence"], state["revision"], payload, state.get("name"))
@@ -238,7 +238,7 @@ class AsyncTransport:
         except BaseException:
             self._release_lane(node_id, lane)
             raise
-        dispatch = bench._Dispatch(expected_watch)
+        dispatch = conductor._Dispatch(expected_watch)
         worker = asyncio.create_task(self._command(node_id, watch, request, timeout, dispatch))
         self._workers[worker] = dispatch
         worker.add_done_callback(lambda done: self._finished(node_id, lane, done))
@@ -273,7 +273,7 @@ class AsyncTransport:
             del self._lanes[node_id]
 
     async def _command(self, node_id: NodeId, watch: _Watch, request: tuple[int, bytes], timeout: float,
-                       dispatch: bench._Dispatch) -> CommandAck:
+                       dispatch: conductor._Dispatch) -> CommandAck:
         endpoint = watch.endpoint
         if self._resolve_watch(node_id, endpoint) is not watch:
             raise NodeUnavailable(node_id)
@@ -297,11 +297,11 @@ class AsyncTransport:
         )
 
     async def artwork(self, node_id: NodeId, endpoint: Endpoint, source: int, revision: int, size: int,
-                      *, timeout: float = bench.ARTWORK_TIMEOUT) -> bytes | None:
+                      *, timeout: float = conductor.ARTWORK_TIMEOUT) -> bytes | None:
         if not isfinite(timeout) or timeout <= 0:
             raise ValueError("artwork timeout must be finite and positive")
         watch = self._resolve_watch(node_id, endpoint)
-        timeout = min(timeout, bench.ARTWORK_TIMEOUT)
+        timeout = min(timeout, conductor.ARTWORK_TIMEOUT)
         deadline = time.monotonic() + timeout
         cancelled = threading.Event()
         try:

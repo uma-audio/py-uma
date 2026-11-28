@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from py_uma.bench_diagnostics import decode_state, pb
+from py_uma.device_state import decode_state, pb
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "device-state"
 

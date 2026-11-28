@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from py_uma import Endpoint, bench
+from py_uma import Endpoint, conductor
 from py_uma._generated import conductor_control_pb2 as pb
 from py_uma._transport import AsyncTransport, GrantUpdate, LivenessUpdate, SampleUpdate, StateUpdate
 from py_uma.errors import AckStatus, CommandUncertain, NodeUnavailable
@@ -17,7 +17,7 @@ from py_uma.models import Availability
 CLIENT_ID = 0x12345678
 NODE_ID = 0xF1C5
 OTHER_ID = 0xF00D
-STATE_TOPICS = bench.STATE_TOPICS
+STATE_TOPICS = conductor.STATE_TOPICS
 
 
 class Peer:
@@ -38,17 +38,17 @@ class Peer:
         async with asyncio.timeout(timeout):
             while True:
                 packet, address = await asyncio.get_running_loop().sock_recvfrom(self.sock, 2048)
-                kind, sender, payload = bench.decode_header(packet)
+                kind, sender, payload = conductor.decode_header(packet)
                 assert sender == CLIENT_ID
                 if kind == expected_type:
                     return payload, packet, address
 
     def send(self, address, kind, message, *, sender=None):
         sender = self.node_id if sender is None else sender
-        self.sock.sendto(bench.encode(sender, kind, message.SerializeToString()), address)
+        self.sock.sendto(conductor.encode(sender, kind, message.SerializeToString()), address)
 
     async def subscribe(self, expected_topics=STATE_TOPICS):
-        payload, _, address = await self.receive(bench.SUBSCRIBE)
+        payload, _, address = await self.receive(conductor.SUBSCRIBE)
         subscribe = pb.Subscribe.FromString(payload)
         assert subscribe.session
         assert subscribe.HasField("cookie") and subscribe.HasField("topics")
@@ -56,28 +56,28 @@ class Peer:
         return subscribe, address
 
     def accept(self, address, session, *, topics=STATE_TOPICS, cookie=1, sender=None):
-        self.send(address, bench.SUBSCRIBE_REPLY, pb.SubscribeReply(
+        self.send(address, conductor.SUBSCRIBE_REPLY, pb.SubscribeReply(
             session=session, cookie=cookie, topics=topics,
         ), sender=sender)
 
     def state(self, address, *, sequence=1, revision=1, name="speaker", topics=STATE_TOPICS, sender=None):
         state = pb.State(sequence=sequence, revision=revision)
-        if topics & bench.TOPICS["node"]:
+        if topics & conductor.TOPICS["node"]:
             state.node.CopyFrom(pb.Node(name=name, leader_id=self.node_id, sink_channels=2))
-        if topics & bench.TOPICS["now_playing"]:
+        if topics & conductor.TOPICS["now_playing"]:
             state.now_playing.CopyFrom(pb.NowPlaying(duration_ms=0))
-        if topics & bench.TOPICS["group"]:
+        if topics & conductor.TOPICS["group"]:
             state.group.SetInParent()
-        if topics & bench.TOPICS["sources"]:
+        if topics & conductor.TOPICS["sources"]:
             state.sources.SetInParent()
-        self.send(address, bench.STATE, state, sender=sender)
+        self.send(address, conductor.STATE, state, sender=sender)
 
     async def command(self):
-        payload, packet, address = await self.receive(bench.COMMAND)
+        payload, packet, address = await self.receive(conductor.COMMAND)
         return pb.Command.FromString(payload), packet, address
 
     def ack(self, address, request_id, *, status=pb.ACK_STATUS_OK, revision=0, sender=None):
-        self.send(address, bench.ACK, pb.Ack(request_id=request_id, status=status, revision=revision), sender=sender)
+        self.send(address, conductor.ACK, pb.Ack(request_id=request_id, status=status, revision=revision), sender=sender)
 
 
 class Updates:
@@ -112,39 +112,39 @@ async def watch(transport, updates, peer):
 
 def command(transport, peer, request=None, *, timeout=2):
     return asyncio.create_task(transport.command(
-        peer.node_id, peer.endpoint, request or bench.command_flush(), timeout=timeout,
+        peer.node_id, peer.endpoint, request or conductor.command_flush(), timeout=timeout,
     ))
 
 
 def test_control_codec_enforces_header_bounds_and_proto_presence():
-    header = bench.HEADER.pack(b"CNDR", 1, bench.ACK, 0, 0, NODE_ID)
-    assert bench.decode_header(header + bytes(bench.MAX_PAYLOAD)) is not None
-    assert bench.decode_header(header + bytes(bench.MAX_PAYLOAD + 1)) is None
+    header = conductor.HEADER.pack(b"CNDR", 1, conductor.ACK, 0, 0, NODE_ID)
+    assert conductor.decode_header(header + bytes(conductor.MAX_PAYLOAD)) is not None
+    assert conductor.decode_header(header + bytes(conductor.MAX_PAYLOAD + 1)) is None
     for offset, value in [(4, 2), (6, 1), (7, 1)]:
-        assert bench.decode_header(header[:offset] + bytes([value]) + header[offset + 1:]) is None
-    assert bench.decode_header(header[:8] + bytes(8)) is None
-    assert bench.decode_ack(b"") is None
-    assert bench.decode_ack(pb.Ack(request_id=3, status=-1).SerializeToString()) is None
-    assert bench.decode_ack(pb.Ack(request_id=3, application=b"x" * 257).SerializeToString()) is None
-    assert bench.decode_subscribe_reply(pb.SubscribeReply(session=3).SerializeToString()) is None
-    assert bench.decode_subscribe_reply(pb.SubscribeReply(cookie=3).SerializeToString()) is None
-    assert bench.decode_device(pb.Device(parts=9, schema="app.Device").SerializeToString()) is None
-    assert bench.decode_state(NODE_ID, pb.State(node=pb.Node(name="é" * 16)).SerializeToString()) is None
-    assert bench.decode_state(NODE_ID, pb.State(sources=pb.Sources(sources=[pb.Source()] * 9)).SerializeToString()) is None
+        assert conductor.decode_header(header[:offset] + bytes([value]) + header[offset + 1:]) is None
+    assert conductor.decode_header(header[:8] + bytes(8)) is None
+    assert conductor.decode_ack(b"") is None
+    assert conductor.decode_ack(pb.Ack(request_id=3, status=-1).SerializeToString()) is None
+    assert conductor.decode_ack(pb.Ack(request_id=3, application=b"x" * 257).SerializeToString()) is None
+    assert conductor.decode_subscribe_reply(pb.SubscribeReply(session=3).SerializeToString()) is None
+    assert conductor.decode_subscribe_reply(pb.SubscribeReply(cookie=3).SerializeToString()) is None
+    assert conductor.decode_device(pb.Device(parts=9, schema="app.Device").SerializeToString()) is None
+    assert conductor.decode_state(NODE_ID, pb.State(node=pb.Node(name="é" * 16)).SerializeToString()) is None
+    assert conductor.decode_state(NODE_ID, pb.State(sources=pb.Sources(sources=[pb.Source()] * 9)).SerializeToString()) is None
     oversized = pb.State(group=pb.Group(followers=[pb.GroupMember()] * 11)).SerializeToString()
-    assert bench.decode_state(NODE_ID, oversized) is None
-    assert bench.decode_artwork_chunk(pb.ArtworkChunk(data=bytes(1025)).SerializeToString()) is None
+    assert conductor.decode_state(NODE_ID, oversized) is None
+    assert conductor.decode_artwork_chunk(pb.ArtworkChunk(data=bytes(1025)).SerializeToString()) is None
     for monitor in (
         pb.Monitor(tasks=[pb.Task()] * 43),
         pb.Monitor(core_load=[10_001]),
         pb.Monitor(tasks=[pb.Task(cpu=10_001)]),
     ):
-        assert bench.decode_monitor(NODE_ID, monitor.SerializeToString()) is None
+        assert conductor.decode_monitor(NODE_ID, monitor.SerializeToString()) is None
     with pytest.raises(ValueError, match="datagram exceeds"):
-        bench.encode(NODE_ID, bench.STATE, bytes(bench.MAX_PAYLOAD + 1))
+        conductor.encode(NODE_ID, conductor.STATE, bytes(conductor.MAX_PAYLOAD + 1))
     with pytest.raises(ValueError, match="application command exceeds"):
-        bench.command_application(bytes(bench.MAX_APPLICATION_COMMAND + 1))
-    _, payload = bench.command_set_volume(level=0, muted=False)
+        conductor.command_application(bytes(conductor.MAX_APPLICATION_COMMAND + 1))
+    _, payload = conductor.command_set_volume(level=0, muted=False)
     volume = pb.SetVolume.FromString(payload)
     assert volume.HasField("level") and volume.level == 0
     assert volume.HasField("muted") and not volume.muted
@@ -157,7 +157,7 @@ async def test_partial_grant_and_first_valid_ack_require_endpoint_sender_and_id(
             updates = Updates(transport)
             generation = transport.watch(peer.endpoint, expected_node_id=peer.node_id)
             subscribe, address = await peer.subscribe()
-            node_only = bench.TOPICS["node"]
+            node_only = conductor.TOPICS["node"]
             outsider.accept(address, subscribe.session, sender=peer.node_id)
             peer.accept(address, subscribe.session, sender=OTHER_ID)
             peer.accept(address, subscribe.session ^ 0x10)
@@ -173,7 +173,7 @@ async def test_partial_grant_and_first_valid_ack_require_endpoint_sender_and_id(
             peer.state(address, topics=node_only, name="verified")
             state = await updates.next(StateUpdate)
             assert (state.name, state.endpoint) == ("verified", peer.endpoint)
-            pending = command(transport, peer, bench.command_set_volume(0, False))
+            pending = command(transport, peer, conductor.command_set_volume(0, False))
             rpc, first, address = await peer.command()
             assert rpc.request_id and rpc.WhichOneof("kind") == "set_volume"
             outsider.ack(address, rpc.request_id, sender=peer.node_id)
@@ -187,7 +187,7 @@ async def test_partial_grant_and_first_valid_ack_require_endpoint_sender_and_id(
             peer.ack(address, rpc.request_id, status=pb.ACK_STATUS_BUSY)
             result = await pending
             assert (result.status, result.request_id, result.revision) == (AckStatus.OK, rpc.request_id, 0)
-            requested = STATE_TOPICS | bench.TOPICS["device"]
+            requested = STATE_TOPICS | conductor.TOPICS["device"]
             assert not transport.set_topics(peer.endpoint, generation=generation + 1, topics=requested)
             assert transport.set_topics(peer.endpoint, generation=generation, topics=requested)
             changed, _ = await peer.subscribe(requested)
@@ -213,7 +213,7 @@ async def test_wrap_reordering_and_reboot_reset_state_epoch():
             payload = pb.State.FromString(fresh.payload)
             assert payload.now_playing.HasField("duration_ms") and payload.now_playing.duration_ms == 0
             assert not payload.now_playing.HasField("position_ms")
-            peer.send(address, bench.SUBSCRIBE_REPLY, pb.SubscribeReply(
+            peer.send(address, conductor.SUBSCRIBE_REPLY, pb.SubscribeReply(
                 status=pb.SUBSCRIBE_STATUS_COOKIE_REQUIRED, session=subscribed.session, cookie=22,
             ))
             lost = await updates.next(GrantUpdate, lambda event: event.status == "cookie_required")
@@ -230,17 +230,17 @@ async def test_wrap_reordering_and_reboot_reset_state_epoch():
 async def test_reachability_uses_validated_packets_and_slow_retries():
     clock = SimpleNamespace(now=1000.0)
     monotonic = SimpleNamespace(monotonic=lambda: clock.now)
-    with patch.object(bench, "time", monotonic):
+    with patch.object(conductor, "time", monotonic):
         async with AsyncTransport.open(CLIENT_ID) as transport:
             with Peer() as peer:
                 updates = Updates(transport)
                 _, subscribed, address = await watch(transport, updates, peer)
-                clock.now += bench.STALE_AFTER
+                clock.now += conductor.STALE_AFTER
                 peer.state(address, sender=OTHER_ID)
-                peer.sock.sendto(bench.encode(peer.node_id, bench.STATE, b"\x20"), address)
+                peer.sock.sendto(conductor.encode(peer.node_id, conductor.STATE, b"\x20"), address)
                 stale = await updates.next(LivenessUpdate, lambda event: event.availability == Availability.STALE)
                 assert stale.node_id == peer.node_id
-                clock.now = 1000.0 + bench.OFFLINE_AFTER
+                clock.now = 1000.0 + conductor.OFFLINE_AFTER
                 offline = await updates.next(LivenessUpdate, lambda event: event.availability == Availability.OFFLINE)
                 assert (offline.received_at, offline.node_id) == (clock.now, peer.node_id)
                 while True:
@@ -248,7 +248,7 @@ async def test_reachability_uses_validated_packets_and_slow_retries():
                     if retry.session != subscribed.session:
                         break
                 with pytest.raises(TimeoutError):
-                    await peer.receive(bench.SUBSCRIBE, timeout=0.12)
+                    await peer.receive(conductor.SUBSCRIBE, timeout=0.12)
                 clock.now += 5
                 next_retry, _ = await peer.subscribe()
                 assert next_retry.session == retry.session and not next_retry.cookie
@@ -263,7 +263,7 @@ async def test_lost_ack_across_reboot_is_uncertain_and_is_never_replayed():
         with Peer() as peer:
             updates = Updates(transport)
             _, subscribed, address = await watch(transport, updates, peer)
-            pending = command(transport, peer, bench.command_playback("next"))
+            pending = command(transport, peer, conductor.command_playback("next"))
             executed, original, _ = await peer.command()
             retry, retransmission, _ = await peer.command()
             assert retransmission == original
@@ -276,7 +276,7 @@ async def test_lost_ack_across_reboot_is_uncertain_and_is_never_replayed():
             peer.accept(address, recovering.session, cookie=31)
             await updates.next(GrantUpdate, lambda event: event.status == "accepted")
             with pytest.raises(TimeoutError):
-                await peer.receive(bench.COMMAND, timeout=0.2)
+                await peer.receive(conductor.COMMAND, timeout=0.2)
             stale_call = command(transport, peer)
             rpc, _, _ = await peer.command()
             assert rpc.request_id != executed.request_id
@@ -288,7 +288,7 @@ async def test_lost_ack_across_reboot_is_uncertain_and_is_never_replayed():
             peer.accept(address, new_session.session, cookie=32)
             await updates.next(GrantUpdate, lambda event: event.status == "accepted")
             with pytest.raises(TimeoutError):
-                await peer.receive(bench.COMMAND, timeout=0.2)
+                await peer.receive(conductor.COMMAND, timeout=0.2)
 
 
 @pytest.mark.asyncio
@@ -296,13 +296,13 @@ async def test_removed_device_parts_stay_removed_when_old_packets_arrive():
     async with AsyncTransport.open(CLIENT_ID) as transport:
         with Peer() as peer:
             updates = Updates(transport)
-            topics = bench.TOPICS["device"]
+            topics = conductor.TOPICS["device"]
             transport.watch(peer.endpoint, topics=topics)
             subscription, address = await peer.subscribe(topics)
             peer.accept(address, subscription.session, topics=topics)
             await updates.next(GrantUpdate)
             for sequence, index, count in ((10, 1, 2), (11, 0, 1), (10, 1, 2), (12, 0, 2)):
-                peer.send(address, bench.DEVICE, pb.Device(
+                peer.send(address, conductor.DEVICE, pb.Device(
                     sequence=sequence, part=index, parts=count, schema="app.Device", body=b"",
                 ))
             for sequence in (10, 11, 12):
@@ -319,16 +319,16 @@ async def test_queued_and_inflight_cancellation_keep_per_node_dispatch_order():
             updates = Updates(transport)
             await watch(transport, updates, peer)
             await watch(transport, updates, independent)
-            first = command(transport, peer, bench.command_playback("next"))
+            first = command(transport, peer, conductor.command_playback("next"))
             rpc, first_bytes, address = await peer.command()
-            queued = command(transport, peer, bench.command_leave())
+            queued = command(transport, peer, conductor.command_leave())
             await asyncio.sleep(0)
             queued.cancel()
             first.cancel()
             for cancelled in (queued, first):
                 with pytest.raises(asyncio.CancelledError):
                     await cancelled
-            successor = command(transport, peer, bench.command_set_volume(0.3))
+            successor = command(transport, peer, conductor.command_set_volume(0.3))
             other_call = command(transport, independent)
             other_rpc, _, other_address = await independent.command()
             independent.ack(other_address, other_rpc.request_id)
@@ -360,7 +360,7 @@ async def test_cancelling_a_worker_queued_in_the_executor_never_sends():
             release = threading.Event()
             busy = loop.run_in_executor(None, release.wait, 2)
             count = executor.submissions
-            queued = command(transport, peer, bench.command_leave())
+            queued = command(transport, peer, conductor.command_leave())
             try:
                 async with asyncio.timeout(1):
                     while executor.submissions == count:
@@ -383,12 +383,12 @@ async def test_cancelled_inflight_call_expires_before_its_successor_sends():
     async with AsyncTransport.open(CLIENT_ID) as transport:
         with Peer() as peer:
             await watch(transport, Updates(transport), peer)
-            first = command(transport, peer, bench.command_leave(), timeout=0.25)
+            first = command(transport, peer, conductor.command_leave(), timeout=0.25)
             expired, original_bytes, address = await peer.command()
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
-            second = command(transport, peer, bench.command_set_volume(0.5))
+            second = command(transport, peer, conductor.command_set_volume(0.5))
             _, retry_bytes, _ = await peer.command()
             assert retry_bytes == original_bytes and not second.done()
             active, _, _ = await peer.command()
@@ -397,7 +397,7 @@ async def test_cancelled_inflight_call_expires_before_its_successor_sends():
             peer.ack(address, expired.request_id)
             # The retired request's Ack does not answer the active call.
             _, repeat, _ = await peer.command()
-            assert pb.Command.FromString(bench.decode_header(repeat)[2]).request_id == active.request_id
+            assert pb.Command.FromString(conductor.decode_header(repeat)[2]).request_id == active.request_id
             assert not second.done()
             peer.ack(address, active.request_id)
             assert (await second).status == AckStatus.OK
@@ -411,7 +411,7 @@ async def test_rebind_interrupts_old_dispatch_and_drops_queued_and_old_updates()
             original_generation, subscribe, old_address = await watch(transport, updates, original)
             first = command(transport, original)
             await original.command()
-            old_queued = command(transport, original, bench.command_leave())
+            old_queued = command(transport, original, conductor.command_leave())
             await asyncio.sleep(0)
             transport.unwatch(original.endpoint, generation=original_generation)
             replacement_generation, _, _ = await watch(transport, updates, replacement)
@@ -447,7 +447,7 @@ async def test_close_wakes_waiters_and_unsubscribes_with_single_executor_worker(
                     await first
                 with pytest.raises(NodeUnavailable):
                     await queued
-            payload, _, _ = await peer.receive(bench.UNSUBSCRIBE)
+            payload, _, _ = await peer.receive(conductor.UNSUBSCRIBE)
             assert pb.Unsubscribe.FromString(payload).session == subscription.session
             assert not transport._workers and not transport._lanes
             assert all(not thread.is_alive() for thread in transport._client._threads)
@@ -483,12 +483,12 @@ async def test_async_transport_on_native_endpoint():
 
                 with patch.object(transport._client, "_receive_ack", drop_first_ack):
                     ack = await transport.command(
-                        NODE_ID, endpoint, bench.command_application(b"echo"), timeout=3,
+                        NODE_ID, endpoint, conductor.command_application(b"echo"), timeout=3,
                     )
                 assert dropped.is_set()
                 assert (ack.status, ack.application) == (AckStatus.OK, b"\x01echo")
                 following = await transport.command(
-                    NODE_ID, endpoint, bench.command_application(b"again"), timeout=3,
+                    NODE_ID, endpoint, conductor.command_application(b"again"), timeout=3,
                 )
                 assert (following.status, following.application) == (AckStatus.OK, b"\x02again")
     finally:
@@ -517,14 +517,14 @@ async def test_watch_bound_command_cannot_dispatch_after_peer_epoch_changes():
             busy = loop.run_in_executor(None, release.wait, 3)
             count = executor.submissions
             queued = asyncio.create_task(transport.command(
-                peer.node_id, peer.endpoint, bench.command_application(b"watch-bound"),
+                peer.node_id, peer.endpoint, conductor.command_application(b"watch-bound"),
                 timeout=1, expected_watch=(generation, original.epoch),
             ))
             try:
                 async with asyncio.timeout(1):
                     while executor.submissions == count:
                         await asyncio.sleep(0)
-                peer.send(address, bench.SUBSCRIBE_REPLY, pb.SubscribeReply(
+                peer.send(address, conductor.SUBSCRIBE_REPLY, pb.SubscribeReply(
                     status=pb.SUBSCRIBE_STATUS_COOKIE_REQUIRED,
                     session=subscription.session, cookie=22,
                 ))
@@ -541,4 +541,4 @@ async def test_watch_bound_command_cannot_dispatch_after_peer_epoch_changes():
             with pytest.raises(NodeUnavailable):
                 await queued
             with pytest.raises(TimeoutError):
-                await peer.receive(bench.COMMAND, timeout=0.15)
+                await peer.receive(conductor.COMMAND, timeout=0.15)

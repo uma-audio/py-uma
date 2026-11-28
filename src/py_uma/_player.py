@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable
 from math import isfinite
 
-from . import bench
+from . import conductor
 from ._discovery import DiscoveryRegistry
 from ._nodes import NodeDirectory, NodeObservation
 from ._player_state import project_state
@@ -44,7 +44,7 @@ _CAPABILITIES = {
 def _level(level: float) -> int:
     if not isfinite(level):
         raise ValueError("volume must be finite")
-    return bench.level_to_wire(level)
+    return conductor.level_to_wire(level)
 
 
 def _follows(node: NodeSnapshot, leader_id: NodeId) -> bool:
@@ -176,7 +176,7 @@ class PlayerControl:
             return (
                 observation is self._fresh(target, ack, watch=watch)
                 and observation.revision is not None
-                and not bench._older(observation.revision, revision)
+                and not conductor._older(observation.revision, revision)
                 and condition(observation.snapshot)
             )
 
@@ -263,7 +263,7 @@ class PlayerControl:
 
         try:
             ack = await self._send(
-                node_id, bench.command_join(endpoint.host, endpoint.audio_port), timeout
+                node_id, conductor.command_join(endpoint.host, endpoint.audio_port), timeout
             )
             await self._readback(node_id, ack, timeout, converged)
         except CommandUncertain as error:
@@ -292,7 +292,7 @@ class PlayerControl:
             )
 
         try:
-            ack = await self._send(node_id, bench.command_leave(), timeout)
+            ack = await self._send(node_id, conductor.command_leave(), timeout)
             await self._readback(node_id, ack, timeout, converged)
         except CommandUncertain as error:
             raise GroupConvergenceError(
@@ -304,18 +304,18 @@ class PlayerControl:
         self, node_id: NodeId, *, level: float | None, muted: bool | None, timeout: float
     ) -> NodeSnapshot:
         wire = _level(level) if level is not None else None
-        message = bench.pb.SetVolume(level=wire, muted=muted)
+        message = conductor.pb.SetVolume(level=wire, muted=muted)
 
         def matches(node: NodeSnapshot) -> bool:
             return (
                 node.volume is not None
-                and (wire is None or node.volume.level == wire / bench.LEVEL_SCALE)
+                and (wire is None or node.volume.level == wire / conductor.LEVEL_SCALE)
                 and (muted is None or node.volume.muted is muted)
             )
 
         return await self._apply(
             node_id,
-            (bench.COMMAND_KINDS["set_volume"], message.SerializeToString()),
+            (conductor.COMMAND_KINDS["set_volume"], message.SerializeToString()),
             timeout,
             matches,
         )
@@ -346,8 +346,8 @@ class PlayerControl:
         }
         members_online = {member_id for member_id in known if self._current(member_id) is not None}
         loudest = max([leader.volume.level, *(volume.level for volume in known.values())])
-        target = max(wire / bench.LEVEL_SCALE, 1 / 256)
-        step = 1 / bench.LEVEL_SCALE
+        target = max(wire / conductor.LEVEL_SCALE, 1 / 256)
+        step = 1 / conductor.LEVEL_SCALE
 
         # The leader keeps a float behind the quantized State. Uncertainty in
         # the old numerator and loudest level grows when a quiet group scales up.
@@ -389,10 +389,10 @@ class PlayerControl:
                         return False
             return abs(observed_loudest - target) <= step
 
-        message = bench.pb.SetGroupVolume(level=wire)
+        message = conductor.pb.SetGroupVolume(level=wire)
         ack = await self._send(
             leader.node_id,
-            (bench.COMMAND_KINDS["set_group_volume"], message.SerializeToString()),
+            (conductor.COMMAND_KINDS["set_group_volume"], message.SerializeToString()),
             timeout,
         )
         return await self._readback(leader.node_id, ack, timeout, matches)
@@ -414,7 +414,7 @@ class PlayerControl:
         if selected is None or not selected.capabilities & _CAPABILITIES[action]:
             raise CommandRejected(before.node_id, AckStatus.NOT_SUPPORTED)
 
-        ack = await self._send(node_id, bench.command_playback(action), timeout, forwards=True)
+        ack = await self._send(node_id, conductor.command_playback(action), timeout, forwards=True)
         if ack.status is AckStatus.OK:
             return await self._readback(node_id, ack, timeout, lambda _: True)
         if node_id == before.node_id or not _follows(node, before.node_id):
@@ -454,7 +454,7 @@ class PlayerControl:
             raise ValueError("invalid source ID or priority")
         return await self._apply(
             node_id,
-            bench.command_set_source_priority(source_id, priority),
+            conductor.command_set_source_priority(source_id, priority),
             timeout,
             lambda node: any(
                 source.source_id == source_id and source.priority == priority
@@ -481,7 +481,7 @@ class PlayerControl:
         expected = CodecSettings(settings.codec, bitrate, complexity, loss, fallback)
         return await self._apply(
             node_id,
-            bench.command_set_codec(settings.codec, bitrate, complexity, loss, fallback),
+            conductor.command_set_codec(settings.codec, bitrate, complexity, loss, fallback),
             timeout,
             lambda node: node.codec == expected,
         )
@@ -491,7 +491,7 @@ class PlayerControl:
     ) -> NodeSnapshot:
         if settings.latency_ms is not None and not 0 <= settings.latency_ms <= 65535:
             raise ValueError("latency must fit the control protocol's milliseconds field")
-        request = bench.command_set_settings(
+        request = conductor.command_set_settings(
             settings.latency_ms, settings.channel_selection, settings.clock_sync
         )
 
@@ -509,4 +509,4 @@ class PlayerControl:
         return await self._apply(node_id, request, timeout, matches)
 
     async def flush(self, node_id: NodeId, *, timeout: float) -> NodeSnapshot:
-        return await self._apply(node_id, bench.command_flush(), timeout, lambda _: True)
+        return await self._apply(node_id, conductor.command_flush(), timeout, lambda _: True)

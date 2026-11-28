@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
 
-from . import _device, bench
+from . import _device, conductor
 
 ACTIONS = _device.ACTIONS
 MEDIA_ACTIONS = _device.MEDIA_ACTIONS
@@ -59,7 +59,7 @@ def command(
         url=url,
         gain=gain,
     )
-    return bench.command_application(request.SerializeToString())
+    return conductor.command_application(request.SerializeToString())
 
 
 def media_result(ack: dict) -> dict:
@@ -144,15 +144,15 @@ def run(
     if action == "check-for-updates":
         timeout = max(timeout, 65.0)
     host = socket.gethostbyname(host)
-    client = bench.ControlClient()
+    client = conductor.ControlClient()
     try:
-        subscription = client.watch(host, port, topics=bench.TOPICS["node"])
+        subscription = client.watch(host, port, topics=conductor.TOPICS["node"])
         deadline = time.monotonic() + timeout
         while True:
             if subscription.subscribed:
                 if (
                     subscription.granted is not None
-                    and not subscription.granted & bench.TOPICS["node"]
+                    and not subscription.granted & conductor.TOPICS["node"]
                 ):
                     raise DeviceControlError("node_topic_denied")
                 state = subscription.state

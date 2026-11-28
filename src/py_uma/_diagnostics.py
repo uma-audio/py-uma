@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from types import MappingProxyType
 
-from . import bench
+from . import conductor
 from ._nodes import NodeDirectory
 from ._transport import AsyncTransport, GrantUpdate, LivenessUpdate, SampleUpdate, TransportUpdate
 from .diagnostics import (
@@ -208,7 +208,7 @@ class DiagnosticsController:
 
     def _set_topics(self, route: tuple[Endpoint, int], topics: DiagnosticTopic) -> None:
         endpoint, generation = route
-        self._transport.set_topics(endpoint, generation=generation, topics=bench.STATE_TOPICS | topics)
+        self._transport.set_topics(endpoint, generation=generation, topics=conductor.STATE_TOPICS | topics)
 
     def _sync_route(self, node_id: NodeId, feed: _Feed) -> bool:
         try:
@@ -264,7 +264,7 @@ class DiagnosticsController:
 
     @staticmethod
     def _grant(feed: _Feed, update: GrantUpdate) -> None:
-        if update.requested_topics != (bench.STATE_TOPICS | feed.requested):
+        if update.requested_topics != (conductor.STATE_TOPICS | feed.requested):
             return
         feed.granted = DiagnosticTopic(update.topics or 0) & feed.requested
         feed.confirmed = feed.requested
@@ -278,7 +278,7 @@ class DiagnosticsController:
     ) -> DebugSample | MonitorSample | DevicePart | LogPacket | None:
         metadata = (update.endpoint, update.epoch, update.received_at, update.received_wall_time)
         if update.kind == "debug":
-            debug = bench.decode_debug(node_id, update.payload)
+            debug = conductor.decode_debug(node_id, update.payload)
             assert debug is not None
             feed.debug = DebugSample(
                 *metadata, debug["sequence"], DebugClock(**debug["clock"]),
@@ -287,7 +287,7 @@ class DiagnosticsController:
             )
             return feed.debug
         if update.kind == "monitor":
-            monitor = bench.decode_monitor(node_id, update.payload)
+            monitor = conductor.decode_monitor(node_id, update.payload)
             assert monitor is not None
             feed.monitor = MonitorSample(
                 *metadata, monitor["sequence"], monitor["uptime_ms"], monitor["interval_ms"],
@@ -297,12 +297,12 @@ class DiagnosticsController:
             )
             return feed.monitor
         if update.kind == "device":
-            part = bench.decode_device(update.payload)
+            part = conductor.decode_device(update.payload)
             assert part is not None
             sample = DevicePart(*metadata, **part)
             feed.device = _merge_part(feed.device, sample)
             return sample
-        log = bench.decode_log(update.payload)
+        log = conductor.decode_log(update.payload)
         assert log is not None
         first_line = log["first_line"]
         missing = 0
@@ -321,11 +321,11 @@ class DiagnosticsController:
         return packet
 
     async def fetch_artwork(
-        self, node_id: NodeId, source_id: int, artwork: Artwork, *, timeout: float = bench.ARTWORK_TIMEOUT,
+        self, node_id: NodeId, source_id: int, artwork: Artwork, *, timeout: float = conductor.ARTWORK_TIMEOUT,
     ) -> bytes:
         if artwork.url is not None:
             raise ValueError("artwork URL already identifies the image")
-        if artwork.size is None or not 1 <= artwork.size <= bench.ARTWORK_MAX_BYTES:
+        if artwork.size is None or not 1 <= artwork.size <= conductor.ARTWORK_MAX_BYTES:
             raise ValueError("inline artwork size must be between 1 byte and 64 KiB")
         if not 0 <= source_id <= _SEQUENCE_MASK or not 0 <= artwork.revision <= _SEQUENCE_MASK:
             raise ValueError("artwork source and revision must fit in 32 bits")

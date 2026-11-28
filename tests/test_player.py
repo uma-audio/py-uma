@@ -25,7 +25,7 @@ from py_uma import (
     SourceCapability,
     UmaClient,
     Volume,
-    bench,
+    conductor,
 )
 from validation.provider_smoke import discover_pair
 from validation.udp_group import FakeNode, open_udp_group, pb
@@ -172,13 +172,13 @@ async def test_concurrent_udp_groups_keep_discovery_identities_and_state_distinc
                 for index, peer in enumerate(peers):
                     assert by_id[peer.node_id].name == "Same speaker name"
                     assert by_id[peer.node_id].endpoint == peer.endpoint
-                    assert by_id[peer.node_id].volume == Volume(index / bench.LEVEL_SCALE, False)
+                    assert by_id[peer.node_id].volume == Volume(index / conductor.LEVEL_SCALE, False)
 
 
 async def test_manual_connect_filters_partial_grants_and_late_state_after_loss(monkeypatch):
-    monkeypatch.setattr(bench, "STALE_AFTER", 0.12)
-    monkeypatch.setattr(bench, "OFFLINE_AFTER", 0.24)
-    monkeypatch.setattr(bench, "KEEPALIVE", 0.04)
+    monkeypatch.setattr(conductor, "STALE_AFTER", 0.12)
+    monkeypatch.setattr(conductor, "OFFLINE_AFTER", 0.24)
+    monkeypatch.setattr(conductor, "KEEPALIVE", 0.04)
     async with open_udp_group() as group:
         node = group.leader
         node.core_topics = pb.TOPIC_GROUP
@@ -264,9 +264,9 @@ async def test_joining_another_leader_dissolves_old_group_and_preserves_unknown_
 
 @pytest.mark.parametrize("leader_only", [False, True])
 async def test_join_timeout_reports_partial_topology(leader_only, monkeypatch):
-    monkeypatch.setattr(bench, "STALE_AFTER", 0.10)
-    monkeypatch.setattr(bench, "OFFLINE_AFTER", 0.20)
-    monkeypatch.setattr(bench, "KEEPALIVE", 0.03)
+    monkeypatch.setattr(conductor, "STALE_AFTER", 0.10)
+    monkeypatch.setattr(conductor, "OFFLINE_AFTER", 0.20)
+    monkeypatch.setattr(conductor, "KEEPALIVE", 0.03)
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         leader, follower = group.nodes
         await connect(client, *group.nodes)
@@ -393,7 +393,7 @@ async def test_group_volume_confirms_ratio_after_scaling_from_the_wire_floor():
         leader, follower = group.nodes
         retained = 0.3
         leader.node.level = 19661
-        follower.node.level = bench.LEVEL_SCALE
+        follower.node.level = conductor.LEVEL_SCALE
         group.join(follower, leader)
         await connect(client, *group.nodes)
 
@@ -405,30 +405,30 @@ async def test_group_volume_confirms_ratio_after_scaling_from_the_wire_floor():
 
         def scale(command):
             nonlocal retained
-            target = max(command.set_group_volume.level / bench.LEVEL_SCALE, 1 / 256)
+            target = max(command.set_group_volume.level / conductor.LEVEL_SCALE, 1 / 256)
             # Only the follower's level goes over the audio wire. The leader
             # keeps its local fractional value across both commands.
-            retained *= target / (follower.node.level / bench.LEVEL_SCALE)
-            leader.node.level = floor(retained * bench.LEVEL_SCALE + 0.5)
+            retained *= target / (follower.node.level / conductor.LEVEL_SCALE)
+            leader.node.level = floor(retained * conductor.LEVEL_SCALE + 0.5)
             report_follower(256 if target < 1 else 65400)
             return pb.ACK_STATUS_OK
 
         leader.command_hook = scale
         quiet = await client.set_group_volume(leader.node_id, 0)
-        assert quiet.volume == Volume(77 / bench.LEVEL_SCALE, False)
-        assert client.get_node(follower.node_id).volume == Volume(256 / bench.LEVEL_SCALE, False)
+        assert quiet.volume == Volume(77 / conductor.LEVEL_SCALE, False)
+        assert client.get_node(follower.node_id).volume == Volume(256 / conductor.LEVEL_SCALE, False)
 
         restoring = asyncio.create_task(client.set_group_volume(leader.node_id, 1))
         await commands(leader, 2)
         await pending(restoring)  # Close to the ratio range but below the loudest target.
         correct_leader = leader.node.level
         leader.node.level = 21000
-        report_follower(bench.LEVEL_SCALE)
+        report_follower(conductor.LEVEL_SCALE)
         await pending(restoring)  # The loudest is right, but the leader's ratio is wrong.
         leader.node.level = correct_leader
         leader.changed()
         restored = await restoring
-        assert restored.volume == Volume(19660 / bench.LEVEL_SCALE, False)
+        assert restored.volume == Volume(19660 / conductor.LEVEL_SCALE, False)
         assert client.get_node(follower.node_id).volume == Volume(1, False)
         assert len(leader.commands) == 2 and not follower.commands
 
@@ -454,7 +454,7 @@ async def test_queued_flush_needs_same_revision_heartbeat_after_its_first_send()
 
 
 async def test_new_epoch_cannot_satisfy_old_ack_readback(monkeypatch):
-    monkeypatch.setattr(bench, "KEEPALIVE", 0.04)
+    monkeypatch.setattr(conductor, "KEEPALIVE", 0.04)
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         node = group.leader
         await connect(client, node)

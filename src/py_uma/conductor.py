@@ -31,7 +31,7 @@ from typing import Any, Callable, Optional
 from google.protobuf.message import DecodeError, Message  # type: ignore[import-untyped]
 
 from ._generated import conductor_control_pb2
-from .bench_diagnostics import BRIDGE_DEVICE_SCHEMA, parse_device_state
+from .device_state import BRIDGE_DEVICE_SCHEMA, parse_device_state
 
 pb: Any = conductor_control_pb2  # protoc constructs the symbols at runtime
 
@@ -43,7 +43,7 @@ MAX_DATAGRAM = 1384
 MAX_PAYLOAD = MAX_DATAGRAM - HEADER.size
 
 # Packet types.
-SUBSCRIBE, SUBSCRIBE_REPLY, UNSUBSCRIBE, STATE, COMMAND, ACK, ARTWORK_REQUEST, ARTWORK_CHUNK, MONITOR, DEBUG, \
+SUBSCRIBE, SUBSCRIBE_REPLY, UNSUBSCRIBE, STATE, COMMAND, ACK, ARTWORK_REQUEST, ARTWORK_CHUNK, MONITOR, DEBUG,\
     DEVICE, LOG = range(0x30, 0x3C)
 
 
@@ -300,7 +300,7 @@ def command_playback(action: str) -> tuple[int, bytes]:
 
 
 def command_set_source_priority(source: int, priority: int) -> tuple[int, bytes]:
-    return COMMAND_KINDS["set_source_priority"], \
+    return COMMAND_KINDS["set_source_priority"],\
         pb.SetSourcePriority(source=source, priority=priority).SerializeToString()
 
 

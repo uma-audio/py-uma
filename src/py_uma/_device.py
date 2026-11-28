@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from google.protobuf.json_format import MessageToDict  # type: ignore[import-untyped]
 
-from . import bench as cc
+from . import conductor as cc
 from ._generated import bridge_device_pb2
 
 pb: Any = bridge_device_pb2

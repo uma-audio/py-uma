@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import Any
 
-from . import bench
+from . import conductor
 from .models import (
     Artwork,
     ChannelSelection,
@@ -22,7 +22,7 @@ from .models import (
     Volume,
 )
 
-pb = bench.pb
+pb = conductor.pb
 
 
 def _now_playing(playing: Any) -> NowPlaying:
@@ -36,7 +36,7 @@ def _now_playing(playing: Any) -> NowPlaying:
             content_type=image.content_type or None,
         )
     return NowPlaying(
-        state=PlaybackState(bench.PLAYBACK_STATES[playing.state]),
+        state=PlaybackState(conductor.PLAYBACK_STATES[playing.state]),
         source_id=playing.source or None,
         title=playing.title or None,
         artist=playing.artist or None,
@@ -54,7 +54,7 @@ def project_state(snapshot: NodeSnapshot, payload: bytes) -> NodeSnapshot:
         members = tuple(
             GroupMember(
                 member.id,
-                Volume(member.volume.level / bench.LEVEL_SCALE, member.volume.muted)
+                Volume(member.volume.level / conductor.LEVEL_SCALE, member.volume.muted)
                 if member.HasField("volume")
                 else None,
             )
@@ -105,7 +105,7 @@ def project_state(snapshot: NodeSnapshot, payload: bytes) -> NodeSnapshot:
     if node.HasField("codec"):
         wire = node.codec
         codec = CodecSettings(
-            Codec(bench.CODECS[wire.codec]),
+            Codec(conductor.CODECS[wire.codec]),
             wire.opus_bitrate_kbps,
             wire.opus_complexity,
             wire.opus_loss_percent,
@@ -116,16 +116,16 @@ def project_state(snapshot: NodeSnapshot, payload: bytes) -> NodeSnapshot:
         role=role,
         leader_id=node.leader_id or None,
         subscribed_to_leader=node.subscribed,
-        volume=Volume(node.level / bench.LEVEL_SCALE, node.muted),
+        volume=Volume(node.level / conductor.LEVEL_SCALE, node.muted),
         selected_source_id=node.selected_source or None,
         playing=node.playing,
         codec=codec,
-        stream_codec=Codec(bench.CODECS[node.stream_codec]),
+        stream_codec=Codec(conductor.CODECS[node.stream_codec]),
         settings=NodeSettings(
             node.latency_ms,
-            ChannelSelection(bench.CHANNEL_SELECTIONS[node.channel_selection])
+            ChannelSelection(conductor.CHANNEL_SELECTIONS[node.channel_selection])
             if node.sink_channels == 1
             else None,
-            ClockSyncMode(bench.CLOCK_SYNC_MODES[node.clock_sync_preference]),
+            ClockSyncMode(conductor.CLOCK_SYNC_MODES[node.clock_sync_preference]),
         ),
     )

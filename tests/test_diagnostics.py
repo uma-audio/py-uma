@@ -9,7 +9,7 @@ from test_discovery import Browser, Mdns, _info, _until
 from test_transport import CLIENT_ID, Peer
 from zeroconf import ServiceStateChange
 
-from py_uma import Artwork, Availability, UmaClient, bench, bench_diagnostics
+from py_uma import Artwork, Availability, UmaClient, conductor, device_state
 from py_uma import _discovery as discovery
 from py_uma._generated import conductor_control_pb2 as pb
 from py_uma.diagnostics import (
@@ -22,7 +22,7 @@ from py_uma.diagnostics import (
     MonitorSample,
 )
 
-CORE = bench.STATE_TOPICS
+CORE = conductor.STATE_TOPICS
 DEVICE = DiagnosticTopic.DEVICE
 DEBUG = DiagnosticTopic.DEBUG
 LOG = DiagnosticTopic.LOG
@@ -54,21 +54,21 @@ async def next_sample(updates, sample_type):
 
 
 def push_part(peer, address, sequence, part, body=b"", *, count=2,
-              schema=bench_diagnostics.BRIDGE_DEVICE_SCHEMA, sender=None):
-    peer.send(address, bench.DEVICE, pb.Device(
+              schema=device_state.BRIDGE_DEVICE_SCHEMA, sender=None):
+    peer.send(address, conductor.DEVICE, pb.Device(
         sequence=sequence, part=part, parts=count, schema=schema, body=body,
     ), sender=sender)
 
 
 def push_log(peer, address, first_line, *, unit="esp", tag="audio", text="line", dropped=0):
-    peer.send(address, bench.LOG, pb.Log(
+    peer.send(address, conductor.LOG, pb.Log(
         first_line=first_line, dropped=dropped,
         lines=[pb.LogLine(unit=unit, tag=tag, text=text, uptime_us=0)],
     ))
 
 
 def test_public_bridge_state_json_decoder_and_http_get(monkeypatch):
-    state = bench_diagnostics.DeviceState(
+    state = device_state.DeviceState(
         firmware={"target": "bridge", "version": "v1"},
         memory={"free_heap": 321, "min_free_heap": 32},
         clock={"now_ns": 2**63 + 7},
@@ -80,18 +80,18 @@ def test_public_bridge_state_json_decoder_and_http_get(monkeypatch):
         calls.append((url, timeout))
         return io.BytesIO(state.SerializeToString())
 
-    monkeypatch.setattr(bench_diagnostics, "urlopen", urlopen)
-    decoded = bench_diagnostics.read_http_state("bridge.local", port=8080, timeout=1.5)
+    monkeypatch.setattr(device_state, "urlopen", urlopen)
+    decoded = device_state.read_http_state("bridge.local", port=8080, timeout=1.5)
     assert calls == [("http://bridge.local:8080/api/system/state", 1.5)]
-    assert decoded == bench_diagnostics.decode_state(state.SerializeToString())
+    assert decoded == device_state.decode_state(state.SerializeToString())
     assert decoded["firmware"] == "v1"
     assert (decoded["free_heap"], decoded["min_free_heap"]) == (321, 32)
     assert decoded["clock"]["now_ns"] == str(2**63 + 7)
     assert decoded["log"]["tags"] == ["audio"]
     assert decoded["log"]["levels"] == {"audio": "verbose"}
-    assert bench_diagnostics.decode_state(b"")["clock"]["now_ns"] == "0"
+    assert device_state.decode_state(b"")["clock"]["now_ns"] == "0"
     with pytest.raises(ValueError, match="does not decode"):
-        bench_diagnostics.decode_state(b"\x80")
+        device_state.decode_state(b"\x80")
 
 
 @pytest.mark.asyncio
@@ -106,15 +106,15 @@ async def test_default_topics_and_reference_counted_diagnostic_requests():
                     await grant(peer, DEBUG | MONITOR, DEBUG)
                     assert (await monitor.wait_for_grant()).denied == MONITOR
                     assert debug.snapshot.grant.denied == 0
-                    peer.send(address, bench.MONITOR, pb.Monitor(sequence=1))
-                    peer.send(address, bench.DEBUG, pb.Debug(
+                    peer.send(address, conductor.MONITOR, pb.Monitor(sequence=1))
+                    peer.send(address, conductor.DEBUG, pb.Debug(
                         sequence=2, clock=pb.Clock(raw_offset_ns=0, sync_diff_ns=-102),
                         counters=pb.Counters(values=[9]),
                     ))
                     update = await next_sample(debug.updates(), DebugSample)
                     assert update.sequence == 2
                     assert update.clock.raw_offset_ns == 0 and update.clock.sync_diff_ns == -102
-                    assert update.counters[bench.COUNTER_NAMES[0]] == 9
+                    assert update.counters[conductor.COUNTER_NAMES[0]] == 9
                     assert monitor.snapshot.monitor is None
                 still_debug, _ = await peer.subscribe(CORE | DEBUG)
                 assert still_debug.session == session
@@ -126,7 +126,7 @@ async def test_default_topics_and_reference_counted_diagnostic_requests():
 
 @pytest.mark.asyncio
 async def test_individual_device_parts_and_fresh_merge_with_loss_reordering_and_invalid_body():
-    body = bench_diagnostics.DeviceState
+    body = device_state.DeviceState
     with Peer() as peer:
         async with connected(peer) as (client, address, _):
             async with client.diagnostics.subscribe(peer.node_id, DEVICE) as diagnostics:
@@ -150,14 +150,14 @@ async def test_individual_device_parts_and_fresh_merge_with_loss_reordering_and_
 
                 device = diagnostics.snapshot.device
                 assert device.sequence == 11 and not device.complete
-                retained = bench_diagnostics.merge_device_state(device.bodies)
+                retained = device_state.merge_device_state(device.bodies)
                 assert retained.ethernet.speed_mbps == 100 and retained.memory.free_heap == 1024
 
                 push_part(peer, address, 11, 0)  # a valid late part clears its old fields
                 empty = await next_sample(updates, DevicePart)
                 assert empty.sequence == 11 and empty.body == b""
                 assert diagnostics.snapshot.device.complete
-                merged = bench_diagnostics.merge_device_state(diagnostics.snapshot.device.bodies)
+                merged = device_state.merge_device_state(diagnostics.snapshot.device.bodies)
                 assert merged is not retained and not merged.HasField("ethernet")
                 assert merged.memory.free_heap == 1024 and retained.ethernet.running
 
@@ -171,14 +171,14 @@ async def test_individual_device_parts_and_fresh_merge_with_loss_reordering_and_
                 push_part(peer, address, 13, 0, ethernet, count=1)
                 changed = await next_sample(updates, DevicePart)
                 assert changed.part == 0 and diagnostics.snapshot.device.complete
-                assert bench_diagnostics.merge_device_state(
+                assert device_state.merge_device_state(
                     diagnostics.snapshot.device.bodies
                 ).HasField("ethernet")
 
 
 @pytest.mark.asyncio
 async def test_device_schema_and_shape_resets_reject_delayed_parts_across_wrap():
-    old = bench_diagnostics.DeviceState(memory={"free_heap": 123}).SerializeToString()
+    old = device_state.DeviceState(memory={"free_heap": 123}).SerializeToString()
     with Peer() as peer:
         async with connected(peer) as (client, address, _):
             async with client.diagnostics.subscribe(peer.node_id, DEVICE) as diagnostics:
@@ -221,7 +221,7 @@ async def test_monitor_units_and_bounded_ordered_log_with_gap_and_wrap():
             async with client.diagnostics.subscribe(peer.node_id, LOG | MONITOR) as diagnostics:
                 await grant(peer, LOG | MONITOR)
                 updates = diagnostics.updates()
-                peer.send(address, bench.MONITOR, pb.Monitor(
+                peer.send(address, conductor.MONITOR, pb.Monitor(
                     sequence=3, uptime_ms=128, interval_ms=1001, sample_us=427,
                     core_load=[2500, 10_000], total_tasks=21,
                     memory=[pb.MemoryRegion(total=4000, free=113, min_free=65, largest_free=110)],
@@ -263,7 +263,7 @@ async def test_monitor_units_and_bounded_ordered_log_with_gap_and_wrap():
 async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monkeypatch):
     monkeypatch.setattr(discovery, "AsyncServiceBrowser", Browser)
     clock = SimpleNamespace(now=1000.0)
-    monkeypatch.setattr(bench, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(conductor, "time", SimpleNamespace(monotonic=lambda: clock.now))
     mdns = Mdns()
     label = "Diagnostics"
 
@@ -296,7 +296,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
 
                 push_part(new, new_address, 101, 1, count=2)
                 before = await next_sample(updates, DevicePart)
-                new.send(new_address, bench.SUBSCRIBE_REPLY, pb.SubscribeReply(
+                new.send(new_address, conductor.SUBSCRIBE_REPLY, pb.SubscribeReply(
                     status=pb.SUBSCRIBE_STATUS_COOKIE_REQUIRED, session=moved.session, cookie=22,
                 ))
                 recovery, _ = await new.subscribe(CORE | LOG | DEVICE)
@@ -309,10 +309,10 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
                 assert after.epoch > before.epoch and after.sequence == 1
                 assert diagnostics.snapshot.device.parts == (after,)
 
-                clock.now += bench.STALE_AFTER
+                clock.now += conductor.STALE_AFTER
                 await _until(lambda: client.get_node(new.node_id).availability == Availability.STALE)
                 assert diagnostics.snapshot.grant is None and diagnostics.snapshot.device is None
-                clock.now += bench.OFFLINE_AFTER - bench.STALE_AFTER
+                clock.now += conductor.OFFLINE_AFTER - conductor.STALE_AFTER
                 await _until(lambda: client.get_node(new.node_id).availability == Availability.OFFLINE)
                 assert diagnostics.snapshot.endpoint is None
                 while recovery.session == moved.session:
@@ -324,12 +324,12 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
 
 
 async def artwork_request(peer):
-    payload, _, address = await peer.receive(bench.ARTWORK_REQUEST)
+    payload, _, address = await peer.receive(conductor.ARTWORK_REQUEST)
     return pb.ArtworkRequest.FromString(payload), address
 
 
 def answer_artwork(peer, address, request, image, *, sender=None):
-    peer.send(address, bench.ARTWORK_CHUNK, pb.ArtworkChunk(
+    peer.send(address, conductor.ARTWORK_CHUNK, pb.ArtworkChunk(
         source=request.source, revision=request.revision, offset=request.offset,
         total_size=len(image), data=image[request.offset:request.offset + request.length],
     ), sender=sender)
@@ -348,7 +348,7 @@ async def test_artwork_window_identity_retry_and_exact_last_chunk():
             assert [request.offset for request in requests] == [0, 1024, 2048, 3072]
             assert all(request.length == 1024 for request in requests)
             with pytest.raises(TimeoutError):
-                await peer.receive(bench.ARTWORK_REQUEST, timeout=0.05)
+                await peer.receive(conductor.ARTWORK_REQUEST, timeout=0.05)
             first = requests[0]
             answer_artwork(outsider, address, first, image)
             answer_artwork(peer, address, first, image, sender=peer.node_id ^ 1)
@@ -371,7 +371,7 @@ async def test_artwork_queued_deadline_cancellation_and_url_metadata(monkeypatch
     now_playing = pb.NowPlaying(artwork=pb.Artwork(
         url=url, revision=450, content_type="image/png"
     ))
-    decoded = bench.decode_state(1, pb.State(now_playing=now_playing).SerializeToString())
+    decoded = conductor.decode_state(1, pb.State(now_playing=now_playing).SerializeToString())
     assert decoded["now_playing"]["artwork"] == {
         "kind": "url", "revision": 450, "size": 0, "url": url, "content_type": "image/png",
     }
@@ -391,10 +391,10 @@ async def test_artwork_queued_deadline_cancellation_and_url_metadata(monkeypatch
             with pytest.raises(asyncio.CancelledError):
                 await first
             with pytest.raises(TimeoutError):
-                await peer.receive(bench.ARTWORK_REQUEST, timeout=bench.ARTWORK_RETRY + 0.05)
+                await peer.receive(conductor.ARTWORK_REQUEST, timeout=conductor.ARTWORK_RETRY + 0.05)
 
-            assert bench.ARTWORK_TIMEOUT == 5.0
-            monkeypatch.setattr(bench, "ARTWORK_TIMEOUT", 0.12)
+            assert conductor.ARTWORK_TIMEOUT == 5.0
+            monkeypatch.setattr(conductor, "ARTWORK_TIMEOUT", 0.12)
             started = time.monotonic()
             with pytest.raises(ArtworkUnavailable):
                 await client.fetch_artwork(peer.node_id, 3, Artwork(1, size=65536), timeout=30)

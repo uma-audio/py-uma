@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from py_uma import bench
+from py_uma import conductor
 from py_uma import device_control as dc
 from py_uma._generated import bridge_device_pb2 as pb
 
@@ -60,7 +60,7 @@ class DeviceClient(unittest.TestCase):
     def client(self):
         client = Mock()
         client.watch.return_value = SimpleNamespace(
-            subscribed=True, state={"id": "000030eda0f442b8"}, granted=bench.TOPICS["node"]
+            subscribed=True, state={"id": "000030eda0f442b8"}, granted=conductor.TOPICS["node"]
         )
         return client
 
@@ -68,11 +68,11 @@ class DeviceClient(unittest.TestCase):
         client = self.client()
         reply = pb.DeviceReply(devices=[pb.PairedDevice(address=bytes(range(6)), connected=True)])
         client.command.return_value = {"status": "ok", "application": reply.SerializeToString()}
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             result = dc.run("127.0.0.1", "devices", expected_node="30eda0f442b8")
         self.assertEqual(result["devices"], [{"address": "00:01:02:03:04:05", "connected": True}])
         args, _ = client.command.call_args
-        self.assertEqual(args[:3], ("127.0.0.1", 4011, bench.COMMAND_KINDS["application"]))
+        self.assertEqual(args[:3], ("127.0.0.1", 4011, conductor.COMMAND_KINDS["application"]))
         self.assertEqual(client.command.call_args.kwargs["expected_node_id"], 0x30EDA0F442B8)
         request = pb.DeviceCommand.FromString(args[3])
         self.assertEqual(request.WhichOneof("action"), "bluetooth_devices")
@@ -80,7 +80,7 @@ class DeviceClient(unittest.TestCase):
 
     def test_wrong_node_is_refused_before_any_mutation(self):
         client = self.client()
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaisesRegex(dc.DeviceControlError, "wrong_node"):
                 dc.run("127.0.0.1", "wifi-clear", expected_node="1234")
         client.command.assert_not_called()
@@ -89,7 +89,7 @@ class DeviceClient(unittest.TestCase):
     def test_subscription_timeout_sends_no_command(self):
         client = self.client()
         client.watch.return_value.subscribed = False
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaisesRegex(dc.DeviceControlError, "subscription_timeout"):
                 dc.run("127.0.0.1", "restart", timeout=0)
         client.command.assert_not_called()
@@ -98,7 +98,7 @@ class DeviceClient(unittest.TestCase):
     def test_denied_node_grant_sends_no_command(self):
         client = self.client()
         client.watch.return_value.granted = 0
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaisesRegex(dc.DeviceControlError, "node_topic_denied"):
                 dc.run("127.0.0.1", "devices")
         client.command.assert_not_called()
@@ -108,7 +108,7 @@ class DeviceClient(unittest.TestCase):
         client = self.client()
         reply = pb.DeviceReply(error=257, wifi_cleared=True)
         client.command.return_value = {"status": "failed", "application": reply.SerializeToString()}
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaises(dc.DeviceControlError) as caught:
                 dc.run("127.0.0.1", "restart")
         self.assertEqual(caught.exception.error, 257)
@@ -122,7 +122,7 @@ class DeviceClient(unittest.TestCase):
             "status": "ok",
             "application": pb.DeviceReply(factory_reset=True).SerializeToString(),
         }
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             self.assertTrue(dc.run("127.0.0.1", "factory-reset")["factory_reset"])
         # Refused during an update or a trial boot: nothing recorded, the reason in error.
         client = self.client()
@@ -130,7 +130,7 @@ class DeviceClient(unittest.TestCase):
             "status": "not_supported",
             "application": pb.DeviceReply(error=0x103).SerializeToString(),
         }
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaises(dc.DeviceControlError) as caught:
                 dc.run("127.0.0.1", "factory-reset")
         self.assertEqual(
@@ -158,9 +158,9 @@ class DeviceClient(unittest.TestCase):
         prefix = "https://player.local:8097/stream.flac?signature=a%2Fb%3D&token="
         url = prefix.ljust(1200, "a")
         kind, body = dc.media_command("play-music", operation=operation, url=url)
-        self.assertEqual(kind, bench.COMMAND_KINDS["application"])
+        self.assertEqual(kind, conductor.COMMAND_KINDS["application"])
         self.assertGreater(len(body), 128)
-        self.assertLessEqual(len(bench.encode_command(1, 1, kind, body)), 1384)
+        self.assertLessEqual(len(conductor.encode_command(1, 1, kind, body)), 1384)
         music = pb.DeviceCommand.FromString(body)
         self.assertEqual(music.WhichOneof("action"), "play_music")
         self.assertEqual((music.play_music.id, music.play_music.url), (operation, url))
@@ -184,7 +184,7 @@ class DeviceClient(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gain"):
             dc.media_command("play-announcement", operation=operation, url=url, gain=101)
         with self.assertRaises(ValueError):
-            bench.encode_command(1, 1, kind, b"x" * (bench.MAX_APPLICATION_COMMAND + 1))
+            conductor.encode_command(1, 1, kind, b"x" * (conductor.MAX_APPLICATION_COMMAND + 1))
 
     def test_media_reply_keeps_frame_count_and_reasons_for_refusal(self):
         client = self.client()
@@ -194,7 +194,7 @@ class DeviceClient(unittest.TestCase):
                 media_status=pb.MediaStatus(state="rendering", position_frames=2**32)
             ).SerializeToString(),
         }
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             result = dc.run("127.0.0.1", "media-status", operation="track")
         self.assertEqual(
             (result["id"], result["state"], result["position_frames"]),
@@ -213,7 +213,7 @@ class DeviceClient(unittest.TestCase):
                 "status": ack,
                 "application": pb.DeviceReply(error=error).SerializeToString(),
             }
-            with patch.object(bench, "ControlClient", return_value=client):
+            with patch.object(conductor, "ControlClient", return_value=client):
                 with self.assertRaises(dc.DeviceControlError) as failure:
                     dc.run("127.0.0.1", "media-status", operation="track")
             self.assertEqual((failure.exception.status, failure.exception.error), (status, error))
@@ -263,7 +263,7 @@ class DeviceClient(unittest.TestCase):
                 update_check=pb.UpdateCheck(status=pb.UPDATE_CHECK_NO_NEW_UPDATE)
             ).SerializeToString(),
         }
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             result = dc.run("127.0.0.1", "check-for-updates", timeout=1)
         self.assertEqual(result["update_check"]["status"], "UPDATE_CHECK_NO_NEW_UPDATE")
         self.assertGreaterEqual(client.command.call_args.kwargs["timeout"], 65)
@@ -272,7 +272,7 @@ class DeviceClient(unittest.TestCase):
             "status": "failed",
             "application": pb.DeviceReply(error=0x107).SerializeToString(),
         }
-        with patch.object(bench, "ControlClient", return_value=client):
+        with patch.object(conductor, "ControlClient", return_value=client):
             with self.assertRaises(dc.DeviceControlError) as caught:
                 dc.run("127.0.0.1", "check-for-updates")
         self.assertEqual(caught.exception.error, 0x107)
@@ -285,7 +285,7 @@ class DeviceClient(unittest.TestCase):
                 "status": "ok",
                 "application": invalid.SerializeToString(),
             }
-            with patch.object(bench, "ControlClient", return_value=client):
+            with patch.object(conductor, "ControlClient", return_value=client):
                 with self.assertRaisesRegex(dc.DeviceControlError, "invalid_update_check_reply"):
                     dc.run("127.0.0.1", "check-for-updates")
 
