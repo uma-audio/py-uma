@@ -7,7 +7,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from py_uma.bench_diagnostics import pb as bridge
+from py_uma.device_state import pb as bridge
 from validation.udp_group import open_udp_group
 
 CHILD = """

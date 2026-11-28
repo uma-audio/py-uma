@@ -10,10 +10,10 @@ from typing import Any, cast
 from zeroconf import IPVersion, ServiceInfo
 from zeroconf.asyncio import AsyncZeroconf
 
-from py_uma import Endpoint, NodeId, bench
+from py_uma import Endpoint, NodeId, conductor
 from validation.network_isolation import require_isolated_network
 
-pb = bench.pb
+pb = conductor.pb
 _HOST = "127.0.0.1"
 _SERVICE_TYPE = "_conductor._udp.local."
 _MAX_U32 = 0xFFFFFFFF
@@ -42,7 +42,7 @@ class FakeNode(asyncio.DatagramProtocol):
         self.playing: Any = None
         self.sequence = 0
         self.revision = 0
-        self.core_topics = bench.STATE_TOPICS
+        self.core_topics = conductor.STATE_TOPICS
         self.cookie = 1
         self.online = True
         self.push_state = True
@@ -69,41 +69,41 @@ class FakeNode(asyncio.DatagramProtocol):
     def datagram_received(self, data: bytes, address: tuple[str, int]) -> None:
         if not self.online:
             return
-        decoded = bench.decode_header(data)
+        decoded = conductor.decode_header(data)
         assert decoded is not None
         kind, _, payload = decoded
-        if kind == bench.SUBSCRIBE:
+        if kind == conductor.SUBSCRIBE:
             self._subscribe(pb.Subscribe.FromString(payload), address)
-        elif kind == bench.UNSUBSCRIBE:
+        elif kind == conductor.UNSUBSCRIBE:
             self._sessions.pop(address, None)
             self._acks.pop(address, None)
-        elif kind == bench.COMMAND:
+        elif kind == conductor.COMMAND:
             self._command(pb.Command.FromString(payload), address)
 
     def _send(self, kind: int, message: Any, address: tuple[str, int]) -> None:
         if self.online:
             self.transport.sendto(
-                bench.encode(self.node_id, kind, message.SerializeToString()), address
+                conductor.encode(self.node_id, kind, message.SerializeToString()), address
             )
 
     def _subscribe(self, request: Any, address: tuple[str, int]) -> None:
         reply = pb.SubscribeReply(session=request.session, cookie=self.cookie)
         if request.cookie != self.cookie:
             reply.status = pb.SUBSCRIBE_STATUS_COOKIE_REQUIRED
-            self._send(bench.SUBSCRIBE_REPLY, reply, address)
+            self._send(conductor.SUBSCRIBE_REPLY, reply, address)
             return
         if self._sessions.get(address, (0, 0))[0] != request.session:
             self._acks.pop(address, None)
         reply.topics = request.topics & self.core_topics
         self._sessions[address] = request.session, reply.topics
-        self._send(bench.SUBSCRIBE_REPLY, reply, address)
+        self._send(conductor.SUBSCRIBE_REPLY, reply, address)
         if self.push_state:
             self._state(address, reply.topics)
 
     def _command(self, request: Any, address: tuple[str, int]) -> None:
         if address not in self._sessions:
             self._send(
-                bench.ACK,
+                conductor.ACK,
                 pb.Ack(request_id=request.request_id, status=pb.ACK_STATUS_NOT_SUBSCRIBED),
                 address,
             )
@@ -123,11 +123,11 @@ class FakeNode(asyncio.DatagramProtocol):
             )
             self._acks[address] = reply
         if self.push_ack:
-            self._send(bench.ACK, reply, address)
+            self._send(conductor.ACK, reply, address)
 
     def send_ack(self) -> None:
         for address, ack in self._acks.items():
-            self._send(bench.ACK, ack, address)
+            self._send(conductor.ACK, ack, address)
 
     def changed(self) -> None:
         self.revision = (self.revision + 1) & _MAX_U32
@@ -145,7 +145,7 @@ class FakeNode(asyncio.DatagramProtocol):
         self.sequence = self.revision = 0
 
     def _state(self, address: tuple[str, int], topics: int) -> None:
-        if not topics & bench.STATE_TOPICS:
+        if not topics & conductor.STATE_TOPICS:
             return
         self.sequence = (self.sequence + 1) & _MAX_U32
         state = pb.State(sequence=self.sequence, revision=self.revision)
@@ -161,7 +161,7 @@ class FakeNode(asyncio.DatagramProtocol):
                 entry = state.group.followers.add(id=node_id)
                 if volume is not None:
                     entry.volume.CopyFrom(volume)
-        self._send(bench.STATE, state, address)
+        self._send(conductor.STATE, state, address)
 
 
 type Application = Callable[[FakeNode, bytes], tuple[int, bytes]]
@@ -215,7 +215,7 @@ class UdpGroup:
     def _set_group_volume(self, leader: FakeNode, level: int) -> None:
         volumes = [leader.volume, *(vol for vol in leader.members.values() if vol is not None)]
         loudest = max(volume.level for volume in volumes)
-        target = max(level, round(bench.LEVEL_SCALE / 256))
+        target = max(level, round(conductor.LEVEL_SCALE / 256))
 
         def scaled(old: int) -> int:
             return round(old * target / loudest) if loudest else target

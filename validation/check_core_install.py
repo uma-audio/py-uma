@@ -12,6 +12,9 @@ from pathlib import Path
 import py_uma
 from py_uma import UmaClient
 
+PRODUCTION_MODULES = ("conductor", "device_control", "device_state")
+RETIRED_MODULES = ("bench", "bench_diagnostics", "bench_helpers", "bench_media")
+
 
 def check_contents(wheel: Path, sdist: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
@@ -24,9 +27,16 @@ def check_contents(wheel: Path, sdist: Path) -> None:
         or name.startswith("src/py_uma/")
         for name in sdist_names
     )
-    for required in ("py.typed", "_generated/source-pins.toml"):
+    for required in ("py.typed", "_generated/source-pins.toml",
+                     *(f"{name}.py" for name in PRODUCTION_MODULES)):
         assert f"py_uma/{required}" in wheel_names
         assert f"src/py_uma/{required}" in sdist_names
+    for names, prefix in ((wheel_names, "py_uma/"), (sdist_names, "src/py_uma/")):
+        assert not any(
+            path.startswith(prefix)
+            and path.removeprefix(prefix).partition("/")[0].removesuffix(".py") in RETIRED_MODULES
+            for path in names
+        ), "retired bench module in package"
 
 
 async def check_facade() -> None:
@@ -40,10 +50,16 @@ def main() -> None:
     check_contents(wheel, sdist)
     package = Path(py_uma.__file__).resolve().parent
     assert package.is_relative_to(Path(sys.prefix).resolve())
-    for module in ("textual", "uma_console", "music_assistant", "hil", "conductor_control"):
-        assert importlib.util.find_spec(module) is None, module
+    for name in PRODUCTION_MODULES:
+        module = importlib.import_module(f"py_uma.{name}")
+        assert module.__file__ and Path(module.__file__).resolve().parent == package, name
+    for name in RETIRED_MODULES:
+        assert importlib.util.find_spec(f"py_uma.{name}") is None, name
+    for excluded in ("textual", "uma_console", "music_assistant", "hil", "conductor_control"):
+        assert importlib.util.find_spec(excluded) is None, excluded
 
     distribution = importlib.metadata.distribution("py-uma")
+    assert distribution.version == "0.1.0rc2"
     assert set(distribution.requires or ()) == {
         "protobuf<8,>=6.33.5",
         "zeroconf<1,>=0.151.5",

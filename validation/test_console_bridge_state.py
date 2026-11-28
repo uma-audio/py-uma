@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Thread
 
 import py_uma
-from py_uma.bench_diagnostics import decode_state
+from py_uma.device_state import decode_state
 
 FIRMWARE_REVISION = "3d26eaeaecad7ae9a33a1241ec08d3eff3357b45"
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "device-state"
