@@ -14,7 +14,7 @@ import json
 import os
 import sys
 
-from py_uma.bench_diagnostics import read_http_state
+from py_uma.device_state import read_http_state
 
 
 def main(argv: list[str] | None = None) -> int:

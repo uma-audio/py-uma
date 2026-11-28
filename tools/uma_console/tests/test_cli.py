@@ -12,8 +12,8 @@ from pathlib import Path
 from threading import Thread
 
 import pytest
-from py_uma import bench, device_control
-from py_uma.bench_diagnostics import pb as bridge
+from py_uma import conductor, device_control
+from py_uma.device_state import pb as bridge
 from validation.udp_group import UdpGroup, open_udp_group, pb
 
 pytestmark = pytest.mark.asyncio
@@ -351,7 +351,7 @@ async def test_monitor_streams_samples_from_native_fixture(use_json):
 async def test_monitor_reports_conditions_and_still_accepts_interrupt(granted):
     async with open_udp_group() as group:
         node = group.leader
-        node.core_topics = pb.TOPIC_MONITOR if granted else bench.STATE_TOPICS
+        node.core_topics = pb.TOPIC_MONITOR if granted else conductor.STATE_TOPICS
 
         async def inspect(entry):
             async with child(
@@ -397,9 +397,9 @@ async def test_trace_udp_two_speakers_deduplication_and_missing_address():
     all_views = []
     try:
         for node, address in zip(group.nodes, addresses):
-            node.core_topics = bench.TOPICS["device"]
+            node.core_topics = conductor.TOPICS["device"]
             transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: node, local_addr=(address, bench.DEFAULT_PORT)
+                lambda: node, local_addr=(address, conductor.DEFAULT_PORT)
             )
             transports.append(transport)
         for entry in invocations("uma-audio-trace"):
@@ -432,7 +432,7 @@ async def test_trace_udp_two_speakers_deduplication_and_missing_address():
                             for address, (_, topics) in tuple(node._sessions.items()):
                                 assert topics == pb.TOPIC_DEVICE
                                 node._send(
-                                    bench.DEVICE,
+                                    conductor.DEVICE,
                                     pb.Device(
                                         sequence=seq,
                                         part=part,

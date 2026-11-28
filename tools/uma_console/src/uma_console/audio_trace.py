@@ -20,8 +20,8 @@ import time
 from collections import defaultdict, deque
 
 from google.protobuf.json_format import MessageToDict  # type: ignore[import-untyped]
-from py_uma import bench
-from py_uma.bench_diagnostics import BRIDGE_DEVICE_SCHEMA, parse_device_state
+from py_uma import conductor
+from py_uma.device_state import BRIDGE_DEVICE_SCHEMA, parse_device_state
 
 
 class Capture:
@@ -125,9 +125,9 @@ def main(argv=None):
             workers = []
             try:
                 if args.interval_ms is None:
-                    client = bench.ControlClient(on_device=capture.device)
+                    client = conductor.ControlClient(on_device=capture.device)
                     for address in addresses:
-                        client.watch(address, topics=bench.TOPICS["device"])
+                        client.watch(address, topics=conductor.TOPICS["device"])
                 else:
                     workers = [
                         pool.submit(poll, a, args.interval_ms / 1000, stop, capture)

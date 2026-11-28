@@ -5,8 +5,8 @@ import socket
 from collections import defaultdict
 
 import pytest
-from py_uma import MediaKind, MediaOperation, UmaClient, bench
-from py_uma.bench_diagnostics import pb as bridge
+from py_uma import MediaKind, MediaOperation, UmaClient, conductor
+from py_uma.device_state import pb as bridge
 from test_media import MediaBoard
 from textual.widgets import DataTable, Input, OptionList, Select, Static
 from validation.udp_group import open_udp_group, pb
@@ -114,7 +114,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await select_node(follower)
                 await fill(pilot, "volume", "30")
                 await command("set-volume", "set volume confirmed")
-                assert follower.node.level == round(0.3 * bench.LEVEL_SCALE)
+                assert follower.node.level == round(0.3 * conductor.LEVEL_SCALE)
                 assert leader.node.level == 16_384
                 await command("mute", "mute confirmed")
                 await until(lambda: "(muted)" in displayed("speaker-state"))
@@ -140,7 +140,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await command("set-group-volume", "set group volume confirmed")
                 assert leader.commands[-1].HasField("set_group_volume")
                 assert follower.commands[-1].HasField("join")
-                assert follower.node.level == round(0.4 * bench.LEVEL_SCALE)
+                assert follower.node.level == round(0.4 * conductor.LEVEL_SCALE)
                 assert leader.node.level > 16_384
 
                 await tab("media")
@@ -179,12 +179,12 @@ async def test_pilot_discovers_connects_controls_and_releases():
                     if granted & topics == topics
                 )
                 follower._send(
-                    bench.MONITOR,
+                    conductor.MONITOR,
                     pb.Monitor(sequence=1, interval_ms=1000, core_load=[1250]),
                     address,
                 )
                 follower._send(
-                    bench.LOG,
+                    conductor.LOG,
                     pb.Log(first_line=1, lines=[pb.LogLine(unit="esp", text="Audio ready")]),
                     address,
                 )
@@ -193,7 +193,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await click("stop-diagnostics")
                 await until(lambda: "Feed stopped." in displayed("diagnostics"))
                 await until(
-                    lambda: follower._sessions.get(address, (None, None))[1] == bench.STATE_TOPICS
+                    lambda: follower._sessions.get(address, (None, None))[1] == conductor.STATE_TOPICS
                 )
 
                 await tab("group")

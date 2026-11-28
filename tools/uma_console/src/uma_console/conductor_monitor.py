@@ -15,7 +15,7 @@ import queue
 import sys
 import time
 
-from py_uma import bench
+from py_uma import conductor
 
 
 def table(monitor: dict) -> str:
@@ -49,18 +49,18 @@ def table(monitor: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("address")
-    parser.add_argument("--port", type=int, default=bench.DEFAULT_PORT)
+    parser.add_argument("--port", type=int, default=conductor.DEFAULT_PORT)
     parser.add_argument("--json", action="store_true", help="one JSON object per sample")
     arguments = parser.parse_args(argv)
     samples: queue.Queue[dict] = queue.Queue()
 
-    def collect(subscription: bench.Subscription) -> None:
+    def collect(subscription: conductor.Subscription) -> None:
         if subscription.monitor is not None:
             samples.put(subscription.monitor)
 
-    client = bench.ControlClient(on_monitor=collect)
+    client = conductor.ControlClient(on_monitor=collect)
     try:
-        subscription = client.watch(arguments.address, arguments.port, bench.TOPICS["monitor"])
+        subscription = client.watch(arguments.address, arguments.port, conductor.TOPICS["monitor"])
         while True:
             try:
                 monitor = samples.get(timeout=5.0)
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
                 granted = subscription.granted
                 reason = (
                     "the node has no resource monitor"
-                    if granted is not None and not granted & bench.TOPICS["monitor"]
+                    if granted is not None and not granted & conductor.TOPICS["monitor"]
                     else subscription.error(time.monotonic()) or "no sample"
                 )
                 print(f"{arguments.address}: {reason}", file=sys.stderr)

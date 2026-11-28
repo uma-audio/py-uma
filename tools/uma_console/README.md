@@ -7,17 +7,17 @@ or later and the matching private py-uma wheel.
 
 Use a dedicated environment for the console. Authenticate GitHub CLI with read
 access to `uma-audio/py-uma`. Run this from the directory containing this README
-to install the console and its pinned core wheel. [Private core wheel asset](https://api.github.com/repos/uma-audio/py-uma/releases/assets/801138727)
+to install the console and its pinned core wheel. [Private core wheel asset](https://api.github.com/repos/uma-audio/py-uma/releases/assets/804628943)
 
 ```sh
 python3.12 -m venv .venv
-wheel=py_uma-0.1.0rc1-py3-none-any.whl
+wheel=py_uma-0.1.0rc2-py3-none-any.whl
 (
     set -o noclobber
     gh api --hostname github.com -H 'Accept: application/octet-stream' \
-        "repos/uma-audio/py-uma/releases/assets/801138727" > "$wheel"
+        "repos/uma-audio/py-uma/releases/assets/804628943" > "$wheel"
 ) &&
-    printf '%s  %s\n' 12faaeb706a55c4009aae0fc2dc44dd61a40c9369d810de09e2613963c33034b "$wheel" | sha256sum --check - &&
+    printf '%s  %s\n' 50a4f9a9d79eb3770341cc64f078f4615eefc1a818375e26beda3adf796ab2a0 "$wheel" | sha256sum --check - &&
     .venv/bin/python -m pip install "./$wheel" .
 ```
 
@@ -88,7 +88,7 @@ original scripts.
 ```sh
 python -m pip install -r tools/uma_console/requirements-dev.txt
 python -m build --no-isolation tools/uma_console
-python -m pip install tools/uma_console/dist/uma_console-0.1.0rc2-py3-none-any.whl
+python -m pip install tools/uma_console/dist/uma_console-0.1.0rc3-py3-none-any.whl
 PYTHONPATH="$PWD:$PWD/tests" python -m pytest tools/uma_console/tests
 ```
 
