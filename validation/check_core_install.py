@@ -21,17 +21,19 @@ def check_contents(wheel: Path, sdist: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         wheel_names = archive.namelist()
     with tarfile.open(sdist) as archive:
-        sdist_names = [member.name.split("/", 1)[1] for member in archive if member.isfile()]
+        sdist_members = archive.getmembers()
+    sdist_names = [member.name.partition("/")[2] for member in sdist_members]
+    sdist_files = [member.name.partition("/")[2] for member in sdist_members if member.isfile()]
     assert all(name.startswith("py_uma/") or ".dist-info/" in name for name in wheel_names)
     assert all(
         name in {".gitignore", "README.md", "pyproject.toml", "PKG-INFO"}
         or name.startswith("src/py_uma/")
-        for name in sdist_names
+        for name in sdist_files
     )
     for required in ("py.typed", "_generated/source-pins.toml",
                      *(f"{name}.py" for name in PRODUCTION_MODULES)):
         assert f"py_uma/{required}" in wheel_names
-        assert f"src/py_uma/{required}" in sdist_names
+        assert f"src/py_uma/{required}" in sdist_files
     for artifact, names, prefix in (
         (wheel, wheel_names, "py_uma/"), (sdist, sdist_names, "src/py_uma/")
     ):
