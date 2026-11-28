@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tomllib
 import zipfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import py_uma
@@ -31,12 +32,14 @@ def check_contents(wheel: Path, sdist: Path) -> None:
                      *(f"{name}.py" for name in PRODUCTION_MODULES)):
         assert f"py_uma/{required}" in wheel_names
         assert f"src/py_uma/{required}" in sdist_names
-    for names, prefix in ((wheel_names, "py_uma/"), (sdist_names, "src/py_uma/")):
-        assert not any(
-            path.startswith(prefix)
-            and path.removeprefix(prefix).partition("/")[0].removesuffix(".py") in RETIRED_MODULES
-            for path in names
-        ), "retired bench module in package"
+    for artifact, names, prefix in (
+        (wheel, wheel_names, "py_uma/"), (sdist, sdist_names, "src/py_uma/")
+    ):
+        bench_modules = [
+            path for path in names
+            if path.startswith(prefix) and fnmatchcase(path.rsplit("/", 1)[-1], "bench*.py")
+        ]
+        assert not bench_modules, f"{artifact} contains bench Python modules {bench_modules}"
 
 
 async def check_facade() -> None:
