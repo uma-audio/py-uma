@@ -55,3 +55,10 @@ The full host and all-tier ID digests are
 and `141ef339a75d2acaffe753f0fc4ccd18b8a64eca362a420777c705db1f71c609`.
 
 The guarded two-speaker qualification is delegated to the physical bench.
+
+The integrated consumer gate passed at py-uma `880bcc3` with the final
+firmware and Conductor revisions above. It rebuilt and checked both schemas,
+passed all 600 Conductor CTests and 23 bridge ingress tests, ran the 12
+installed device assertions, and verified the complete HIL selections.
+The intermediate firmware/Conductor pair also passed all four firmware
+Make targets with the two artifact sets preloaded.

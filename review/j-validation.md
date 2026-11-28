@@ -129,7 +129,7 @@ Each direct build and offline sdist rebuild matched the published hashes.
 
 The host fixture was built from Conductor `21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7`
 using GNU C++ 13.3.0. The release check used libprotoc 33.5 and the nanopb
-revision above. The wheel and sdist versions and hashes are recorded above.
+revision above. The input table at py-uma `ec7127b` records the original wheel and sdist hashes.
 
 ## Original RC1 consumer result
 
