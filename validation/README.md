@@ -5,7 +5,7 @@ host matrix, `make validate-consumers` checks the upstream consumers, and
 `make validate-release` runs both before qualifying two live speakers.
 The host and consumer phases run as your UID in Docker with `--network none`.
 The simulated speakers and controller share its loopback interface.
-For schema-only validation, see the [Python binding check](../review/i-retire.md).
+For schema-only validation, see the [Python binding check](python-binding-check.md).
 
 Each invocation requires a fresh evidence directory. Make chooses a temporary
 one by default. Set `EVIDENCE_DIR` to an unused path to choose where the gate

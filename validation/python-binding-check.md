@@ -16,4 +16,4 @@ at each checkout's HEAD and in its working tree. It regenerates the Python
 bindings in a temporary directory and compares them with the checked-in
 bindings. [Schema and compiler pins](../src/py_uma/_generated/source-pins.toml)
 
-For release checks and evidence, see the [release validation guide](../validation/README.md).
+For release checks and evidence, see the [release validation guide](README.md).
