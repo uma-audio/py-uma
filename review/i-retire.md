@@ -61,7 +61,7 @@ legacy=/path/to/firmware-at-3d26eae
 console_python=/path/to/installed-console-env/bin/python
 cd /tmp
 env -u PYTHONPATH UMA_LEGACY_FIRMWARE="$legacy" "$console_python" -m pytest \
-  -o pythonpath= -q "$repo/validation/test_console_bridge_state.py" "$repo/tests/test_bench_state.py"
+  -o pythonpath= -q "$repo/validation/test_console_bridge_state.py" "$repo/tests/test_device_state.py"
 ```
 
 The validation lives outside both distributions. It uses a loopback HTTP proxy

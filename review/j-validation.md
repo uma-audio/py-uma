@@ -26,8 +26,8 @@ evidence directory.
 
 | Environment variable | Checkout |
 | --- | --- |
-| `CONDUCTOR_SOURCE` | Conductor `c7d25692d5a092c5e50a9c0cef18b3d841f4769e` |
-| `FIRMWARE_SOURCE` | Firmware `b199d617ccff74c3aca2d4b5bdb8bf06fb8b31f3` |
+| `CONDUCTOR_SOURCE` | Conductor `fdeb81d18f60b864032a72a9199df38fc582cc17` |
+| `FIRMWARE_SOURCE` | Firmware `9be402f5c9f2800ee7db30c94c72bfb0d5039870` |
 | `LEGACY_FIRMWARE_SOURCE` | Firmware `3d26eaeaecad7ae9a33a1241ec08d3eff3357b45` with Conductor `21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7` |
 | `NANOPB_SOURCE` | nanopb `cad3c18ef15a663e30e3e43e3a752b66378adec1` |
 | `PROTOC` | Absolute path to the executable in the unpacked protoc 33.5 distribution |
@@ -44,11 +44,11 @@ published filename. The gate checks all five SHA-256 values.
 
 | File | GitHub asset ID | SHA-256 |
 | --- | ---: | --- |
-| `py_uma-0.1.0rc1-py3-none-any.whl` | 801138727 | `12faaeb706a55c4009aae0fc2dc44dd61a40c9369d810de09e2613963c33034b` |
-| `py_uma-0.1.0rc1.tar.gz` | 801138726 | `b66eadd7324c2ad6863182203e4088ead238bf06e2fdffc23780ca42c7237ef9` |
-| `py_uma-0.1.0rc1-interop.tar.gz` | 801138733 | `168cc2799bc93ae11af9db2d6a1968505d2ef7fe96f54aeb1fcf2329940e3352` |
-| `uma_console-0.1.0rc2-py3-none-any.whl` | 801270205 | `36d5e185f26e50bbcc300c03892d761585089fae835d0b3a5ec9f5c1e9977b77` |
-| `uma_console-0.1.0rc2.tar.gz` | 801270206 | `6c2897356c068358a0da296c6b259ffac25545a69611e5260027a6f96673ec8a` |
+| `py_uma-0.1.0rc2-py3-none-any.whl` | 804628943 | `50a4f9a9d79eb3770341cc64f078f4615eefc1a818375e26beda3adf796ab2a0` |
+| `py_uma-0.1.0rc2.tar.gz` | 804628941 | `4cbbdeece612a2b7516982755806caa68a0cc1ea874eeeaeb7e2c1465b1738b7` |
+| `py_uma-0.1.0rc2-interop.tar.gz` | 804628944 | `285ef72d3578ad41f5aae2176dc87e9d5477671e58b529c0753e4881d25018a8` |
+| `uma_console-0.1.0rc3-py3-none-any.whl` | 804639856 | `545a914ac46ba9b96bd4f2fee6db486bfb01bef48697e8176c05c3c2d5f449ae` |
+| `uma_console-0.1.0rc3.tar.gz` | 804639857 | `4fa62f4ef71160e177d288e3153acb9d8b72c0ff2d7e283b0ce0b24236f65c52` |
 
 ```sh
 gh api -H 'Accept: application/octet-stream'   "repos/uma-audio/py-uma/releases/assets/$asset" > "$filename"
@@ -111,7 +111,9 @@ notice are unchanged. The firmware bench additions remain with their physical
 guards, identity data and SWD tools. Row I records the ten retired HIL cases
 and their replacement checks. J adds eleven host-only firmware checks.
 
-## Host result
+The RC2 ownership transfer and run results are recorded in [HIL helper ownership](hil-ownership.md).
+
+## Original RC1 host result
 
 The 2026-11-27 run at py-uma
 `44cd8107feb01de6aa51e479d925b75008af6c0f` passed `make validate` in the
@@ -129,7 +131,7 @@ The host fixture was built from Conductor `21239c86647ca47f5045d73ca5b1f9b8e8b0d
 using GNU C++ 13.3.0. The release check used libprotoc 33.5 and the nanopb
 revision above. The wheel and sdist versions and hashes are recorded above.
 
-## Consumer result
+## Original RC1 consumer result
 
 The 2026-11-27 run at py-uma
 `04c2a4af45241fa974c818adaf3846550edb0d48` passed
