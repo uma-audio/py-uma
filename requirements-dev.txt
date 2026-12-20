@@ -1,4 +1,4 @@
-# One host tool environment for the 3.12 bench and 3.14 provider.
+# Library development and validation on Python 3.12 and 3.14.
 ast-serialize==0.13.1
 build==1.6.1
 hatchling==1.33.0

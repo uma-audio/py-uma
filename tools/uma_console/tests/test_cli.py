@@ -19,6 +19,7 @@ from validation.udp_group import UdpGroup, open_udp_group, pb
 pytestmark = pytest.mark.asyncio
 
 MODULES = {
+    "uma-console": "uma_console.app",
     "uma-device-control": "uma_console.device_control",
     "uma-conductor-monitor": "uma_console.conductor_monitor",
     "uma-audio-trace": "uma_console.audio_trace",
