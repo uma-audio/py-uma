@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from py_uma import PlayerAction
 from py_uma.device_control import ACTIONS, MEDIA_ACTIONS, MEDIA_SUBMIT, DeviceControlError, run
 
 
@@ -15,7 +16,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("--address", help="Bluetooth address for forget")
     parser.add_argument("--name", help="speaker display name for set-name")
-    parser.add_argument("--url", help="HTTP(S) media URL for play-music or play-announcement")
+    parser.add_argument("--url", help="direct HTTP(S) URL for music or an announcement")
+    parser.add_argument("--catalog-revision", type=int, help="revision from speaker-info")
+    parser.add_argument("--cursor", type=int, help="next_cursor for feature-page")
+    parser.add_argument("--feature-id", type=int, help="selector ID from feature-page")
+    parser.add_argument("--choice", type=int, help="zero-based selector index")
+    parser.add_argument("--player-action", choices=[action.value for action in PlayerAction])
+    parser.add_argument("--volume", type=float, help="local level in [0, 1] for set_volume")
+    parser.add_argument("--muted", action=argparse.BooleanOptionalAction, help="for set_muted")
     parser.add_argument(
         "--id", help="media operation ID, generated for a new submission when omitted"
     )
@@ -46,10 +54,21 @@ def main(argv: list[str] | None = None) -> int:
             operation=args.id,
             url=args.url,
             gain=args.gain,
+            catalog_revision=args.catalog_revision,
+            cursor=args.cursor,
+            feature_id=args.feature_id,
+            choice=args.choice,
+            player_action=args.player_action,
+            volume=args.volume,
+            muted=args.muted,
         )
     except (ValueError, OSError, DeviceControlError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    # Keep a 64-bit catalog token exact in clients that parse JSON numbers as doubles.
+    for field in ("speaker_info", "feature_page"):
+        if field in result:
+            result[field]["catalog_revision"] = str(result[field]["catalog_revision"])
     print(json.dumps(result))
     return 0
 

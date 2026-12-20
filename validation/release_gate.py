@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from collections.abc import Iterable
 from email.parser import BytesParser
@@ -20,11 +21,17 @@ from xml.etree import ElementTree
 from validation.network_isolation import require_isolated_network
 
 ROOT = Path(__file__).resolve().parents[1]
-CONDUCTOR = "fdeb81d18f60b864032a72a9199df38fc582cc17"
-LEGACY_CONDUCTOR = "21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7"
-LEGACY_FIRMWARE = "3d26eaeaecad7ae9a33a1241ec08d3eff3357b45"
-FIRMWARE = "9be402f5c9f2800ee7db30c94c72bfb0d5039870"
-NANOPB = "cad3c18ef15a663e30e3e43e3a752b66378adec1"
+with (ROOT / "src/py_uma/_generated/source-pins.toml").open("rb") as pins:
+    SOURCE_PINS = tomllib.load(pins)
+CONDUCTOR = SOURCE_PINS["conductor"]["revision"]
+FIRMWARE = SOURCE_PINS["bridge"]["revision"]
+NANOPB = SOURCE_PINS["nanopb_revision"]
+with (ROOT / "pyproject.toml").open("rb") as project:
+    SOURCE_VERSION = tomllib.load(project)["project"]["version"]
+SOURCE_CORE = f"py_uma-{SOURCE_VERSION}"
+SOURCE_CONSOLE = f"uma_console-{SOURCE_VERSION}"
+
+# Published assets belong to release and consumer qualification only.
 CORE_VERSION = "0.1.0rc2"
 CORE = f"py_uma-{CORE_VERSION}"
 CONSOLE = "uma_console-0.1.0rc3"
@@ -135,7 +142,8 @@ def path_env(name: str, default: str | Path | None = None) -> Path:
 
 
 class Gate:
-    def __init__(self, report: Path):
+    def __init__(self, report: Path, *, published: bool = True):
+        self.published = published
         self.report = report.resolve()
         self.report.mkdir(parents=True, exist_ok=False)
         self.work = self.report / "outside"
@@ -143,15 +151,8 @@ class Gate:
         self.assets = path_env("ARTIFACT_DIR", ROOT / "dist")
         self.conductor = path_env("CONDUCTOR_SOURCE", ROOT.parent / "conductor")
         self.firmware = path_env("FIRMWARE_SOURCE", ROOT.parent / "firmware")
-        # Firmware #130 renames the wrapper and adds ESPHome to its generated outputs.
-        wrapper = "generate_device"
-        self.bridge_outputs: tuple[str, ...] = ("main/Diagnostics/generated",)
-        if git(self.firmware, "ls-tree", "HEAD", str(BRIDGE / "tools/generate_proto.py")):
-            wrapper = "generate_proto"
-            self.bridge_outputs += ("main/EspHome/generated",)
-        self.bridge_generator = f"tools/{wrapper}.py"
-        self.bridge_generator_test = f"tests/test_{wrapper}.py"
-        self.legacy = path_env("LEGACY_FIRMWARE_SOURCE")
+        self.bridge_generator = "tools/generate_proto.py"
+        self.bridge_generator_test = "tests/test_generate_proto.py"
         self.protoc = path_env("PROTOC", shutil.which("protoc"))
         self.nanopb = path_env("NANOPB_SOURCE")
         self.jobs = os.environ.get("VALIDATION_JOBS", "4")
@@ -161,7 +162,9 @@ class Gate:
                     if not key.startswith(("PYTHON", "PIP_", "PYTEST_"))
                     and key not in {"SOURCE_DATE_EPOCH", "CMAKE_ARGS", "MAKEFLAGS", "MFLAGS"}}
         self.env.update(PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1",
-                        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PY_UMA_WHEEL_DIR=str(self.assets))
+                        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+        if published:
+            self.env["PY_UMA_WHEEL_DIR"] = str(self.assets)
         if wheelhouse := os.environ.get("WHEELHOUSE"):
             locations = [Path(path).resolve() for path in shlex.split(wheelhouse)]
             require(all(location.is_dir() for location in locations), "WHEELHOUSE directory missing")
@@ -190,13 +193,13 @@ class Gate:
 
     def verify_inputs(self) -> None:
         checkout(self.conductor, CONDUCTOR)
-        checkout(self.legacy, LEGACY_FIRMWARE)
-        checkout(self.legacy / "ESP/conductor", LEGACY_CONDUCTOR)
+        checkout(self.firmware / "ESP/conductor", CONDUCTOR)
         checkout(self.nanopb, NANOPB)
         checkout(self.firmware, FIRMWARE)
-        self.record(conductor_revision=CONDUCTOR, firmware_revision=FIRMWARE,
-                    legacy_firmware=LEGACY_FIRMWARE, legacy_conductor=LEGACY_CONDUCTOR, nanopb=NANOPB)
+        self.record(conductor_revision=CONDUCTOR, firmware_revision=FIRMWARE, nanopb=NANOPB)
         self.run("protoc", [self.protoc, "--version"])
+        if not self.published:
+            return
         for name, (asset, digest) in ASSETS.items():
             path = self.assets / name
             require(path.is_file(), f"missing published asset {asset} at {path}")
@@ -232,10 +235,7 @@ class Gate:
                  "assert all(pathlib.Path(importlib.import_module(m).__file__).resolve()"
                  ".is_relative_to(pathlib.Path(sys.prefix).resolve()) for m in sys.argv[1:]); "
                  "print(sys.prefix, sys.argv[1:])", *modules])
-        env = {
-            "UMA_LEGACY_FIRMWARE": str(self.legacy),
-            "PATH": os.pathsep.join((str(python.parent), self.env["PATH"])),
-        }
+        env = {"PATH": os.pathsep.join((str(python.parent), self.env["PATH"]))}
         if fixture is not None:
             env.update(CONDUCTOR_CONTROL_FIXTURE=str(fixture),
                        CONDUCTOR_CONTROL_FIXTURE_REQUIRED="1")
@@ -264,7 +264,11 @@ class Gate:
         require(set(output.iterdir()) == set(files), f"unexpected output in {output}")
         wheel, sdist = files
         for path in files:
-            require(sha256(path) == ASSETS[path.name][1], f"{path} differs from published artifact")
+            digest = sha256(path)
+            if self.published:
+                require(path.name in ASSETS and digest == ASSETS[path.name][1],
+                        f"{path} differs from published artifact")
+            self.record(built=path.name, sha256=digest)
         unpacked = self.report / f"{series}-{dist}-unpacked"
         with tarfile.open(sdist) as archive:
             require(all(member.name.startswith(f"{dist}/") or member.name == dist
@@ -274,8 +278,8 @@ class Gate:
         self.run(f"{series}-{dist}-rebuild", [python, "-I", "-m", "build", "--wheel",
                  "--no-isolation", "--outdir", rebuilt, unpacked / dist],
                  env={"PIP_NO_INDEX": "1"})
-        require(sha256(rebuilt / wheel.name) == ASSETS[wheel.name][1],
-                f"wheel rebuilt from {sdist} differs from the published archive")
+        require(sha256(rebuilt / wheel.name) == sha256(wheel),
+                f"wheel rebuilt from {sdist} differs from the direct build")
         return wheel, sdist
 
     def schemas(self, python: Path) -> None:
@@ -287,9 +291,8 @@ class Gate:
                  self.firmware / BRIDGE / self.bridge_generator, "--check"])
 
     def host(self, interpreters: dict[str, Path]) -> Path:
-        legacy_conductor = self.legacy / "ESP/conductor"
         native = self.report / "pinned-native"
-        self.run("pinned-native-config", ["cmake", "-S", legacy_conductor, "-B", native,
+        self.run("pinned-native-config", ["cmake", "-S", self.conductor, "-B", native,
                  "-DCMAKE_BUILD_TYPE=Debug", "-DCONDUCTOR_BUILD_TESTS=ON",
                  "-DCONDUCTOR_BUILD_EXAMPLES=OFF", "-DCONDUCTOR_SANITIZE=OFF", *self.cmake])
         self.run("pinned-native-build", ["cmake", "--build", native, "--target",
@@ -301,22 +304,23 @@ class Gate:
 
         test_paths = (ROOT, ROOT / "tests")
         provider = ROOT / "validation/check_core_install.py"
-        core_wheel = self.assets / f"{CORE}-py3-none-any.whl"
-        console_wheel = self.assets / f"{CONSOLE}-py3-none-any.whl"
         for series, python in interpreters.items():
+            build = self.venv(python, f"build-{series}", "-r", ROOT / "requirements-dev.txt")
+            core_wheel, sdist = self.package(build, series, ROOT, SOURCE_CORE)
+            console_wheel, c_sdist = self.package(build, series, CONSOLE_PROJECT, SOURCE_CONSOLE)
+            inspect_console_archive(console_wheel, c_sdist)
             test = self.venv(python, f"tools-{series}", "-r", ROOT / "requirements-dev.txt", core_wheel)
             self.run(f"ruff-{series}", [test, "-I", "-m", "ruff", "check", "--no-cache", "."], cwd=ROOT)
             self.run(f"mypy-{series}", [test, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"mypy-{series}"], cwd=ROOT)
-            wheel, sdist = self.package(test, series, ROOT, CORE)
-            self.pytest(test, f"core-{series}", [ROOT / "tests"], 195, fixture=fixture,
+            self.pytest(test, f"core-{series}", [ROOT / "tests"], 247, fixture=fixture,
                         path=test_paths)
             self.pytest(test, f"native-interop-{series}", [ROOT / "tests/test_conductor_control.py"],
                         35, fixture=fixture, path=test_paths)
 
             runtime = self.venv(python, f"runtime-{series}", core_wheel, "ifaddr==0.2.0",
                                 "protobuf==7.36.2", "zeroconf==0.151.5")
-            self.run(f"core-install-{series}", [runtime, "-I", provider, wheel, sdist],
+            self.run(f"core-install-{series}", [runtime, "-I", provider, core_wheel, sdist],
                      env={"PATH": str(runtime.parent)})
             self.run(f"provider-{series}", [test, "-m", "validation.installed_provider",
                      runtime, self.work], cwd=ROOT, env={"PYTHONPATH": str(ROOT / "tests")})
@@ -330,14 +334,12 @@ class Gate:
 
             console = self.venv(python, f"console-{series}", "-r",
                                 CONSOLE_PROJECT / "requirements-dev.txt", core_wheel, console_wheel)
-            c_wheel, c_sdist = self.package(console, series, CONSOLE_PROJECT, CONSOLE)
-            inspect_console_archive(c_wheel, c_sdist)
             self.run(f"console-ruff-{series}", [console, "-I", "-m", "ruff", "check", "--no-cache", "."],
                      cwd=CONSOLE_PROJECT)
             self.run(f"console-mypy-{series}", [console, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"console-mypy-{series}"], cwd=CONSOLE_PROJECT)
             self.pytest(console, f"console-pilot-cli-{series}", [CONSOLE_PROJECT / "tests"],
-                        45, config=CONSOLE_PROJECT / "pyproject.toml", fixture=fixture,
+                        46, config=CONSOLE_PROJECT / "pyproject.toml", fixture=fixture,
                         path=test_paths, console=True)
             self.pytest(console, f"installed-device-client-{series}",
                         [ROOT / "tests/test_device_control_client.py"], 15)
@@ -361,12 +363,13 @@ class Gate:
 def inspect_console_archive(wheel: Path, sdist: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        metadata = BytesParser().parsebytes(archive.read(f"{CONSOLE}.dist-info/METADATA"))
-        scripts = archive.read(f"{CONSOLE}.dist-info/entry_points.txt").decode()
-    require(all(name.startswith(("uma_console/", f"{CONSOLE}.dist-info/")) for name in names),
+        metadata = BytesParser().parsebytes(archive.read(f"{SOURCE_CONSOLE}.dist-info/METADATA"))
+        scripts = archive.read(f"{SOURCE_CONSOLE}.dist-info/entry_points.txt").decode()
+    require(all(name.startswith(("uma_console/", f"{SOURCE_CONSOLE}.dist-info/")) for name in names),
             "console wheel contains an unexpected package or file")
-    expected_dependencies = {f"py-uma=={CORE_VERSION}", "textual==8.2.8"}
-    require(metadata["Requires-Python"] == ">=3.12"
+    expected_dependencies = {f"py-uma=={SOURCE_VERSION}", "textual==8.2.8"}
+    require(metadata["Name"] == "uma-console" and metadata["Version"] == SOURCE_VERSION
+            and metadata["Requires-Python"] == ">=3.12"
             and set(metadata.get_all("Requires-Dist", [])) == expected_dependencies,
             "unexpected console metadata")
     actual = {line.strip() for line in scripts.splitlines() if "=" in line}
@@ -376,7 +379,7 @@ def inspect_console_archive(wheel: Path, sdist: Path) -> None:
     }.items()}
     require(actual == expected, "console CLI entry points changed")
     with tarfile.open(sdist) as archive:
-        files = {member.name.removeprefix(f"{CONSOLE}/")
+        files = {member.name.removeprefix(f"{SOURCE_CONSOLE}/")
                  for member in archive.getmembers() if member.isfile()}
     require({"README.md", "pyproject.toml", "FIRMWARE-LICENSE", "PKG-INFO",
              "requirements-dev.txt", "tests/test_app.py", "tests/test_cli.py"} <= files
@@ -448,11 +451,15 @@ def hil_collection(gate: Gate, python: Path, collected: str,
 
 def archives(gate: Gate, python: Path) -> None:
     """Regenerate in disposable copies of the clean tracked inputs."""
-    conductor_copy = gate.report / "schema-source/ESP/conductor"
-    bridge_copy = gate.report / "schema-source" / BRIDGE
+    root = gate.report / "schema-source"
+    conductor_copy = root / "ESP/conductor"
+    bridge_copy = root / BRIDGE
+    # The bridge generator also emits a descriptor outside the bridge tree.
+    descriptor = Path("tools/hil/hil/conductor_control.pb")
+    (root / descriptor).parent.mkdir(parents=True, exist_ok=True)
     for original, copy, prefix in (
         (gate.conductor, conductor_copy, ""),
-        (gate.firmware, bridge_copy.parent.parent, str(BRIDGE)),
+        (gate.firmware, root, str(BRIDGE)),
     ):
         copy.mkdir(parents=True, exist_ok=True)
         data = subprocess.check_output(["git", "-C", original, "archive", "--format=tar",
@@ -465,7 +472,8 @@ def archives(gate: Gate, python: Path) -> None:
     for label, before, after, tool, outputs in (
         ("conductor", gate.conductor, conductor_copy, "tools/proto/generate.py",
          ("src/generated", "third_party/nanopb")),
-        ("bridge", gate.firmware / BRIDGE, bridge_copy, gate.bridge_generator, gate.bridge_outputs),
+        ("bridge", gate.firmware / BRIDGE, bridge_copy, gate.bridge_generator,
+         ("main/Diagnostics/generated",)),
     ):
         generator = after / tool
         gate.run(f"{label}-regen", [python, "-I", generator, "--protoc", gate.protoc,
@@ -478,6 +486,10 @@ def archives(gate: Gate, python: Path) -> None:
                      if path.is_file()}
             require(expected and found == expected, f"{label} regenerated {output} differs")
             gate.record(regenerated=label, files={str(path): sha for path, sha in found.items()})
+    digest = sha256(gate.firmware / descriptor)
+    require((root / descriptor).is_file() and sha256(root / descriptor) == digest,
+            f"bridge regenerated {descriptor} differs")
+    gate.record(regenerated="bridge", files={str(descriptor): digest})
 
 
 def retired_references(gate: Gate) -> None:
@@ -642,7 +654,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.phase != "hardware":
         require_isolated_network()
-    gate = Gate(args.evidence)
+    gate = Gate(args.evidence, published=args.phase != "host")
     print(f"Evidence in {gate.report}", flush=True)
     try:
         gate.verify_inputs()

@@ -86,7 +86,8 @@ def _service_candidates(info: ServiceInfo) -> tuple[_Candidate, ...] | None:
     identity = properties.get(b"id")
     control = properties.get(b"ctl")
     if (
-        properties.get(b"cv") != b"1"
+        properties.get(b"v") != b"3"
+        or properties.get(b"cv") != b"1"
         or identity is None
         or re.fullmatch(rb"[0-9a-fA-F]{16}", identity) is None
         or control is None
@@ -101,8 +102,6 @@ def _service_candidates(info: ServiceInfo) -> tuple[_Candidate, ...] | None:
 
     audio_port = info.port
     if audio_port is not None and not 1 <= audio_port <= 65535:
-        audio_port = None
-    if b"v" in properties and properties[b"v"] != b"2":
         audio_port = None
 
     name = info.name[: -len(_SERVICE_TYPE) - 1]

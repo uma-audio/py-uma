@@ -59,6 +59,7 @@ class Codec(unittest.TestCase):
                     "set_settings": cc.command_set_settings(latency_ms=300, channel_selection="left",
                                                             clock_sync="both"),
                     "set_codec": cc.command_set_codec("opus", 192, 3, 10),
+                    "set_group_input_order": cc.command_set_group_input_order(1, [(7, 2)]),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
         for name, (kind, arguments) in builders.items():
@@ -119,7 +120,9 @@ class Codec(unittest.TestCase):
         self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=2).SerializeToString()),
                          {"request_id": 7, "status": "stale", "revision": 0})
         self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=10).SerializeToString())["status"], "busy")
-        self.assertIsNone(cc.decode_ack(pb.Ack(request_id=7, status=11).SerializeToString()))  # no such status
+        self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=11).SerializeToString())["status"], "stale_revision")
+        self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=12).SerializeToString())["status"], "incomplete")
+        self.assertIsNone(cc.decode_ack(pb.Ack(request_id=7, status=13).SerializeToString()))
         chunk = pb.ArtworkChunk(source=2, revision=7, offset=0, total_size=3, data=b"abc")
         self.assertEqual(cc.decode_artwork_chunk(chunk.SerializeToString())["bytes"], b"abc")
         self.assertIsNone(cc.decode_artwork_chunk(chunk.SerializeToString()[:-1]))

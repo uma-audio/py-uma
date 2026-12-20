@@ -2,30 +2,100 @@
 
 Python 3.12+ library for local control of Uma speakers.
 
-## Install from the private release
+## Install from this checkout
 
-Sign in to GitHub CLI with `gh auth login --hostname github.com` using an account
-with read access to `uma-audio/py-uma`. Set `UMA_WHEEL_ASSET_ID` and
-`UMA_WHEEL_SHA256` to the wheel asset ID and SHA-256 recorded for the private
-`v0.1.0rc2` prerelease. Download to a fresh directory and install in the
-provider's Python environment. [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+Use a fresh Python environment. Run these commands at the repository root
+to install the library and [bundled CLI](tools/uma_console/README.md#native-speaker-commands)
+from the same source.
 
 ```sh
-wheel=py_uma-0.1.0rc2-py3-none-any.whl
-(
-    set -o noclobber
-    gh api --hostname github.com -H 'Accept: application/octet-stream' \
-        "repos/uma-audio/py-uma/releases/assets/${UMA_WHEEL_ASSET_ID:?Set the release asset ID}" > "$wheel"
-) &&
-    printf '%s  %s\n' "${UMA_WHEEL_SHA256:?Set the wheel SHA-256}" "$wheel" | sha256sum --check - &&
-    python -m pip install "./$wheel"
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
 ```
 
+Use firmware with the
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/fe9181aed295e1815a168afba1ecba6a130c1cb4/ESP/esp32-comms-bridge/docs/speaker-control.md).
+DNS-SD discovery requires Conductor audio v3 and control v1 (`v=3`, `cv=1`).
+It reads the audio port from SRV and the control port from TXT `ctl`.
+For a manual connection, pass an `Endpoint` with the speaker's IPv4 address
+or hostname and control port. Include `audio_port` for a manual group leader.
+
 Use one async `UmaClient` context per controller and persist its
-`installation_id` to identify the same installation across restarts. The
-client discovers compatible speakers via DNS-SD. Use stable node IDs to address
-speakers. For a manual connection, pass an `Endpoint` with the speaker's IPv4
-address or hostname and control port.
+`installation_id` across restarts. Address speakers by stable node ID.
+
+## Native speaker control
+
+```python
+from contextlib import aclosing
+
+from py_uma import Endpoint, PlayerAction, UmaClient
+
+
+async def inspect_speaker(host: str, node_id: int):
+    async with UmaClient(discover=False) as uma:
+        await uma.connect(Endpoint(host), expected_node_id=node_id)
+        async with aclosing(uma.watch_speaker(node_id)) as samples:
+            sample = await anext(samples)
+            info = sample.catalog.info
+            print(info.manufacturer, info.model, info.player_actions, info.formats)
+            print(sample.player)
+            for key, feature in sample.catalog.features.items():
+                print(key, sample.values[key], feature.unit, feature.choices)
+
+
+async def set_controls(uma: UmaClient, node_id: int):
+    catalog = await uma.speaker_catalog(node_id)
+    if "panel_heater" in catalog.features:
+        await uma.set_feature(node_id, "panel_heater", "off", catalog=catalog)
+    if PlayerAction.SET_VOLUME in catalog.info.player_actions:
+        await uma.player_command(node_id, PlayerAction.SET_VOLUME, volume=0.25)
+    return await uma.player_state(node_id)
+```
+
+`speaker_info` reads capabilities alone. `speaker_catalog` follows every page
+for one revision. `watch_speaker` shares the device subscription, refreshes the
+catalog on revision changes and yields complete samples at about 1 Hz. A denied
+feed or a timeout without a fresh sample raises `NodeUnavailable`. Identify a
+feature by node ID and key. An absent key means unsupported hardware, while
+`None` means an advertised feature has no current reading. Zero, `False` and
+the first choice are real values.
+
+`set_feature` accepts a selector token or zero-based index. It can fetch the
+catalog if omitted. A write returns `SpeakerResult.ACCEPTED` once queued.
+Use later samples for the applied choice. On `CommandRejected`, inspect
+`status`, `device_error` and `speaker_result`. For `SpeakerResult.STALE_CATALOG`,
+read a new catalog and check the choices before preparing another write. The
+client never replays an index against a new revision.
+
+On packet loss or `BUSY`, the client retries the same request ID within the
+deadline. After a retry, a delayed or duplicate `BUSY` can belong to an earlier
+attempt. Without a definitive reply the async API raises `CommandUncertain`
+and the synchronous API reports a timeout. Check state before repeating an
+action such as a volume step.
+
+| `PlayerAction` | Arguments and effect on the addressed speaker |
+| --- | --- |
+| `PLAY`, `PAUSE` | Firmware routes transport to the current publisher. |
+| `STOP` | Stops local music and announcements, including provider operations. Requests pause for a remote publisher or another selected input. |
+| `STOP_ANNOUNCEMENT` | Ends only the local announcement. |
+| `SET_VOLUME`, `SET_MUTED` | Pass `volume=` in [0, 1] or `muted=` with an explicit boolean. |
+| `VOLUME_UP`, `VOLUME_DOWN` | Adjust local volume by one 0.05 step. |
+| `PLAY_URL`, `ANNOUNCE` | Pass `url=` using the formats below. The addressed member offers music to its group. Announcements play locally. |
+
+Use `watch_nodes` for fast volume, mute, publisher and track updates. With
+audio protocol v3, `NodeSnapshot.publisher_id`, `publisher_instance` and
+`publisher_source` identify the publishing speaker, stream and input.
+`source_action` still checks the leader's local source capabilities and assumes
+forwarding to that leader. For a remote publisher, use `player_command` with
+`PlayerAction.PLAY` or `PlayerAction.PAUSE` so firmware handles routing.
+
+For short transitions such as announcements, `player_state` can be polled every
+250 ms. Give writes priority. Native URL actions have no operation ID or
+history. A new accepted request of the same kind replaces the previous native
+request. Active provider operations take precedence. For operation tracking,
+use the provider API below. Control packets carry URLs in clear text, so use
+a trusted LAN and keep signed URLs out of logs.
 
 ## Provider example
 
@@ -112,18 +182,9 @@ carries the operation handle so the provider can query that speaker later.
 
 ## Operator console
 
-For local development, install the repository and start the console:
-
-```sh
-python3.12 -m venv .venv
-. .venv/bin/activate
-pip install -e .
-uma-console
-```
-
-Use arrow keys to select a speaker, Tab to move between controls, and Q to quit.
-Use `uma-console --no-discovery` for manual connections. The separate
-`uma-console` package also provides the console and these commands.
+Run `uma-console` in the activated environment. Use arrow keys to select a
+speaker, Tab to move between controls and Q to quit. Use
+`uma-console --no-discovery` for manual connections.
 
 | Command | Purpose |
 | --- | --- |
@@ -135,7 +196,13 @@ Use `uma-console --no-discovery` for manual connections. The separate
 ## Development
 
 `python -m pip install -r requirements-dev.txt` installs the pinned host tools.
-Run `make validate` for lint, type and host tests. Use `py_uma.conductor` for
+Run `python -m ruff check .` and `python -m mypy` from the checkout root.
+Run `python -m pytest` in a loopback-only network with
+`CONDUCTOR_CONTROL_FIXTURE` set to the current native test executable.
+See the [schema check](validation/python-binding-check.md) for regeneration.
+The [release gate](validation/README.md) checks pinned published artifacts.
+
+Use `py_uma.conductor` for
 synchronous Conductor control, `py_uma.device_state` to decode bridge state,
 and `py_uma.device_control` for operator commands. The firmware HIL suite owns
 bench readbacks and media fixtures.

@@ -11,6 +11,7 @@ from zeroconf.asyncio import AsyncZeroconf
 
 from ._nodes import NodeDirectory
 from ._runtime import ClientConfig, Media, Player, Runtime, open_runtime
+from ._speaker import SpeakerControl
 from .diagnostics import Diagnostics
 from .models import (
     Artwork,
@@ -22,7 +23,13 @@ from .models import (
     NodeId,
     NodeSettings,
     NodeSnapshot,
+    PlayerAction,
+    PlayerState,
     SourceAction,
+    SpeakerCatalog,
+    SpeakerInfo,
+    SpeakerResult,
+    SpeakerSnapshot,
 )
 
 _MAX_NODE_ID = (1 << 64) - 1
@@ -169,6 +176,63 @@ class UmaClient:
 
     async def flush(self, node_id: NodeId, *, timeout: float = 3.0) -> NodeSnapshot:
         return await self._player().flush(node_id, timeout=timeout)
+
+    def _speaker(self) -> SpeakerControl:
+        speaker = self._active().speaker
+        if speaker is None:
+            raise NotImplementedError("native speaker control is not implemented")
+        return speaker
+
+    async def speaker_info(self, node_id: NodeId, *, timeout: float = 3.0) -> SpeakerInfo:
+        """Read the addressed speaker's player capabilities and catalog revision."""
+        return await self._speaker().info(node_id, timeout=timeout)
+
+    async def speaker_catalog(self, node_id: NodeId, *, timeout: float = 5.0) -> SpeakerCatalog:
+        """Read the current speaker info and all features, reusing unchanged pages."""
+        return await self._speaker().catalog(node_id, timeout=timeout)
+
+    def watch_speaker(
+        self, node_id: NodeId, *, timeout: float = 5.0
+    ) -> AsyncGenerator[SpeakerSnapshot]:
+        """Subscribe to complete speaker samples and refresh their catalog as needed.
+
+        Close the generator when done. A denied feed or a full timeout without a
+        fresh valid sample raises NodeUnavailable.
+        """
+        return self._speaker().watch(node_id, timeout=timeout)
+
+    async def set_feature(
+        self,
+        node_id: NodeId,
+        key: str,
+        choice: str | int,
+        *,
+        catalog: SpeakerCatalog | None = None,
+        timeout: float = 5.0,
+    ) -> SpeakerResult:
+        """Queue a selector token or index. Confirm the applied choice in watch_speaker."""
+        return await self._speaker().set_feature(
+            node_id, key, choice, catalog=catalog, timeout=timeout
+        )
+
+    async def player_state(self, node_id: NodeId, *, timeout: float = 3.0) -> PlayerState:
+        """Read only the native player, including buffering and announcements."""
+        return await self._speaker().player_state(node_id, timeout=timeout)
+
+    async def player_command(
+        self,
+        node_id: NodeId,
+        action: PlayerAction,
+        *,
+        volume: float | None = None,
+        muted: bool | None = None,
+        url: str | None = None,
+        timeout: float = 3.0,
+    ) -> SpeakerResult:
+        """Send a native action to this speaker, without a provider operation ID."""
+        return await self._speaker().player_command(
+            node_id, action, volume=volume, muted=muted, url=url, timeout=timeout
+        )
 
     def _media(self) -> Media:
         media = self._active().media

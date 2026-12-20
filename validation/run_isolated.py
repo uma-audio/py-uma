@@ -29,7 +29,6 @@ def isolated(phase: str, report: Path) -> None:
     worktrees = {
         "CONDUCTOR_SOURCE": path_env("CONDUCTOR_SOURCE", ROOT.parent / "conductor"),
         "FIRMWARE_SOURCE": path_env("FIRMWARE_SOURCE", ROOT.parent / "firmware"),
-        "LEGACY_FIRMWARE_SOURCE": path_env("LEGACY_FIRMWARE_SOURCE"),
         "NANOPB_SOURCE": path_env("NANOPB_SOURCE"),
     }
     container_home = report / "container-home"
@@ -43,11 +42,13 @@ def isolated(phase: str, report: Path) -> None:
     wheelhouse = [Path(value).resolve() for value in shlex.split(os.environ.get("WHEELHOUSE", ""))]
     require(wheelhouse and all(path.is_dir() for path in wheelhouse),
             "set WHEELHOUSE to preloaded wheel directories for offline validation")
-    assets = path_env("ARTIFACT_DIR", ROOT / "dist").resolve()
     protoc = path_env("PROTOC").resolve()
-    command.extend(("--env", f"ARTIFACT_DIR={assets}", "--env", f"PROTOC={protoc}",
-                    "--env", f"WHEELHOUSE={shlex.join(map(str, wheelhouse))}"))
-    readonly = set(wheelhouse) | {assets, protoc.parent.parent}
+    command.extend(("--env", f"PROTOC={protoc}", "--env", f"WHEELHOUSE={shlex.join(map(str, wheelhouse))}"))
+    readonly = set(wheelhouse) | {protoc.parent.parent}
+    if phase != "host":
+        assets = path_env("ARTIFACT_DIR", ROOT / "dist").resolve()
+        command.extend(("--env", f"ARTIFACT_DIR={assets}"))
+        readonly.add(assets)
     cmake = os.environ.get("VALIDATION_CMAKE_ARGS", "")
     command.extend(("--env", f"VALIDATION_CMAKE_ARGS={cmake}"))
     for option in shlex.split(cmake):
@@ -58,12 +59,12 @@ def isolated(phase: str, report: Path) -> None:
         command.extend(("--env", f"{name}={path}"))
         readonly.add(path)
     repositories = list(worktrees.values())
-    for name in ("FIRMWARE_SOURCE", "LEGACY_FIRMWARE_SOURCE"):
-        base = worktrees[name]
-        subs = ("ESP/conductor", "ESP/esp-idf", "contracts",
-                "ESP/esp-idf/components/esp_wifi/lib") if name == "FIRMWARE_SOURCE" else (
-                    "ESP/conductor",)
-        repositories.extend(base / sub for sub in subs)
+    firmware = worktrees["FIRMWARE_SOURCE"]
+    repositories.append(firmware / "ESP/conductor")
+    if phase != "host":
+        repositories.extend(firmware / sub for sub in (
+            "ESP/esp-idf", "contracts", "ESP/esp-idf/components/esp_wifi/lib",
+        ))
     for tree in repositories:
         for option in ("--absolute-git-dir", "--git-common-dir"):
             readonly.add(Path(git(tree, "rev-parse", "--path-format=absolute", option)))

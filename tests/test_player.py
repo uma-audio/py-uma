@@ -206,6 +206,22 @@ async def test_manual_connect_filters_partial_grants_and_late_state_after_loss(m
             assert lost.members == first.members
 
 
+async def test_dns_sd_audio_v3_preserves_srv_port_for_join_and_reports_publisher():
+    async with open_udp_group() as group:
+        leader, follower = group.nodes
+        leader.node.publisher_id = leader.node_id
+        leader.node.publisher_instance = 23
+        leader.node.publisher_source = 4
+        async with group.advertise() as zeroconf, UmaClient(zeroconf=zeroconf) as client:
+            first, second = await discover_pair(client, leader.node_id, follower.node_id, timeout=5)
+            assert first.endpoint == leader.endpoint and second.endpoint == follower.endpoint
+            assert first.publisher_id == leader.node_id
+            assert first.publisher_instance == 23 and first.publisher_source == 4
+            joined = await client.join(follower.node_id, leader.node_id, timeout=2)
+            assert joined.node.role is Role.FOLLOWER
+            assert follower.commands[0].join.leader.port == leader.audio_port
+
+
 async def test_join_and_leave_converge_on_both_sides_and_repeat_without_rpc():
     async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
         leader, follower, other = group.nodes

@@ -37,7 +37,7 @@ class DeviceClient(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_actions_have_explicit_presence_including_false(self):
-        for action in set(dc.ACTIONS).difference(dc.MEDIA_ACTIONS):
+        for action in set(dc.ACTIONS).difference(dc.MEDIA_ACTIONS, dc.SPEAKER_ACTIONS):
             command = request(action, address="01:02:03:04:05:06", name="Kitchen")
             self.assertIsNotNone(command.WhichOneof("action"), action)
             self.assertLessEqual(len(command.SerializeToString()), 128)

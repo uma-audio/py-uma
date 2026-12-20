@@ -304,6 +304,15 @@ def command_set_source_priority(source: int, priority: int) -> tuple[int, bytes]
         pb.SetSourcePriority(source=source, priority=priority).SerializeToString()
 
 
+def command_set_group_input_order(revision: int, inputs: list[tuple[int, int]]) -> tuple[int, bytes]:
+    """Encode the ordered (node ID, source ID) pairs in the pinned Command schema."""
+    order = pb.SetGroupInputOrder(revision=revision)
+    for node, source in inputs:
+        order.nodes.append(node)
+        order.sources.append(source)
+    return COMMAND_KINDS["set_group_input_order"], order.SerializeToString()
+
+
 def command_join(address: str, port: int) -> tuple[int, bytes]:
     leader = pb.Endpoint(address=int.from_bytes(socket.inet_aton(address), "big"), port=port)
     return COMMAND_KINDS["join"], pb.Join(leader=leader).SerializeToString()
@@ -364,6 +373,8 @@ def _decode_node(node, state: dict) -> None:
     codec = node.codec
     state.update({
         "name": node.name, "role": _name(ROLES, node.role), "latency_ms": node.latency_ms,
+        "publisher_id": f"{node.publisher_id:016x}", "publisher_instance": node.publisher_instance,
+        "publisher_source": node.publisher_source,
         "sink_channels": node.sink_channels, "channel_selection": _name(CHANNEL_SELECTIONS, node.channel_selection),
         "codec": {"codec": _name(CODECS, codec.codec), "opus_bitrate_kbps": codec.opus_bitrate_kbps,
                   "opus_complexity": codec.opus_complexity, "opus_loss_percent": codec.opus_loss_percent,
@@ -623,6 +634,7 @@ class _Pending:
     deadline: float = 0.0
     attempts: int = 0
     interrupted: str = "closed"
+    ignore_busy: bool = False
 
 
 @dataclass
@@ -640,6 +652,7 @@ class _Dispatch:
         self._lock = threading.Lock()
         self._started = False
         self._cancelled = False
+        self.deadline: float | None = None
         self.first_sent_at: float | None = None
         self.watch: tuple[int, int] | None = None
 
@@ -806,12 +819,14 @@ class ControlClient:
 
     def command(self, address: str, port: int, kind: int, arguments: bytes,
                 timeout: float = COMMAND_TIMEOUT, *, expected_node_id: int | None = None,
-                _generation: int = 0, _dispatch: _Dispatch | None = None) -> dict:
+                _generation: int = 0, _dispatch: _Dispatch | None = None, retry_busy: bool = False) -> dict:
         """One outstanding RPC per node, across all kinds. Concurrent calls wait their turn;
         `timeout` starts when the call becomes active. Retries use the same request ID, and the
         first Ack for it is the answer. Neither `stale` nor `busy` ran the command: after `stale`
         the client starts a new session with the node, and the command may be sent again once
         the node accepted it; after `busy`, once the node's running command has finished.
+        With retry_busy, retry the same RPC on busy while the next send fits in the deadline.
+        After a retry, wait for a non-busy reply or report a timeout.
         A call that close() ends is `closed`. Raises the first exception a callback raised."""
         self._raise_callback_error()
         # Use the same canonical address as recvfrom(), including for hostname/IP aliases.
@@ -835,6 +850,8 @@ class ControlClient:
                 pending = rpc.pending = _Pending(request_id)
                 pending.expected_node_id = subscription.node_id if subscription else expected_node_id
                 pending.deadline = time.monotonic() + timeout
+                if _dispatch is not None and _dispatch.deadline is not None:
+                    pending.deadline = min(pending.deadline, _dispatch.deadline)
             try:
                 retries = iter(RETRY_SCHEDULE)
                 while True:
@@ -859,13 +876,20 @@ class ControlClient:
                                 break
                             if not _dispatch.admit():
                                 return {"status": "cancelled"}
+                        delay = next(retries, RETRY_SCHEDULE[-1])
                         sent_at = time.monotonic() if _dispatch is not None else None
                         if self._send(endpoint, datagram):
                             if _dispatch is not None and not pending.attempts and subscription:
                                 _dispatch.first_sent_at = sent_at
                                 _dispatch.watch = subscription.generation, subscription.epoch
                             pending.attempts += 1
-                    pending.event.wait(min(remaining, next(retries, RETRY_SCHEDULE[-1])))
+                            # Retransmissions share an ID. A delayed or duplicate busy
+                            # can belong to any copy, even if a later copy executed.
+                            # Only a single send with no retry can prove a refusal.
+                            pending.ignore_busy = retry_busy and (
+                                remaining > delay or pending.attempts > 1
+                            )
+                    pending.event.wait(min(remaining, delay))
                 if _generation:
                     return {"status": status, "request_id": request_id, "dispatched": bool(pending.attempts)}
                 return {"status": "timeout" if status == "unavailable" else status, "request_id": request_id}
@@ -1125,7 +1149,7 @@ class ControlClient:
             return
         first = pending.ack is None
         status = ack["status"]
-        if first:
+        if first and not (status == "busy" and pending.ignore_busy):
             if subscription is not None and subscription.generation and pending.attempts > 1 and status in (
                 "not_subscribed", "stale"
             ):
