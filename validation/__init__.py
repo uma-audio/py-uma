@@ -1,1 +1,1 @@
-"""Release validation and test fixtures."""
+"""Checkout validation and shared test fixtures."""

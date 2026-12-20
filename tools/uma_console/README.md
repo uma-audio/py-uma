@@ -5,13 +5,13 @@ or later and current firmware with Conductor audio v3 and control v1.
 
 ## Install from this checkout
 
-Run these commands from the py-uma repository root to install the console
-and its matching core together.
+The `uma-console` package depends on the matching `py-uma` library and Textual.
+From the py-uma repository root, install both local projects together.
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e .
+python -m pip install -e . -e ./tools/uma_console
 ```
 
 Run `uma-console`. The left pane lists discovered speakers and shows

@@ -1,4 +1,4 @@
-"""Launch the nonphysical release checks in Docker's private network namespace."""
+"""Run checkout validation inside a loopback-only Docker container."""
 
 import argparse
 import os
@@ -6,8 +6,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from validation.release_gate import ROOT, checkout, git, path_env, require
-from validation.release_gate import main as release_main
+from validation.host import ROOT, checkout, git, path_env, require
 
 IMAGE = "py-uma-validation:3.12.3-3.14.10"
 
@@ -19,7 +18,7 @@ def bind(command: list[str], path: Path, *, write: bool = False) -> None:
     command.extend(("--mount", f"type=bind,source={path},target={path}{mode}"))
 
 
-def isolated(phase: str, report: Path) -> None:
+def isolated(report: Path) -> None:
     image = os.environ.get("VALIDATION_IMAGE", IMAGE)
     revision = git(ROOT, "rev-parse", "HEAD")
     checkout(ROOT, revision)
@@ -45,10 +44,6 @@ def isolated(phase: str, report: Path) -> None:
     protoc = path_env("PROTOC").resolve()
     command.extend(("--env", f"PROTOC={protoc}", "--env", f"WHEELHOUSE={shlex.join(map(str, wheelhouse))}"))
     readonly = set(wheelhouse) | {protoc.parent.parent}
-    if phase != "host":
-        assets = path_env("ARTIFACT_DIR", ROOT / "dist").resolve()
-        command.extend(("--env", f"ARTIFACT_DIR={assets}"))
-        readonly.add(assets)
     cmake = os.environ.get("VALIDATION_CMAKE_ARGS", "")
     command.extend(("--env", f"VALIDATION_CMAKE_ARGS={cmake}"))
     for option in shlex.split(cmake):
@@ -61,10 +56,6 @@ def isolated(phase: str, report: Path) -> None:
     repositories = list(worktrees.values())
     firmware = worktrees["FIRMWARE_SOURCE"]
     repositories.append(firmware / "ESP/conductor")
-    if phase != "host":
-        repositories.extend(firmware / sub for sub in (
-            "ESP/esp-idf", "contracts", "ESP/esp-idf/components/esp_wifi/lib",
-        ))
     for tree in repositories:
         for option in ("--absolute-git-dir", "--git-common-dir"):
             readonly.add(Path(git(tree, "rev-parse", "--path-format=absolute", option)))
@@ -72,29 +63,19 @@ def isolated(phase: str, report: Path) -> None:
         if not any(parent in readonly for parent in path.parents):
             bind(command, path)
     bind(command, report, write=True)
-    if cache := os.environ.get("VALIDATION_PRE_COMMIT_HOME"):
-        cache_path = Path(cache).resolve()
-        bind(command, cache_path, write=True)
-        command.extend(("--env", f"PRE_COMMIT_HOME={cache_path}"))
-
-    command.extend((image, "/usr/bin/python3.12", "-m", "validation.release_gate",
-                    phase, "--evidence", str(report / "isolated")))
+    command.extend((image, "/usr/bin/python3.12", "-m", "validation.host",
+                    "--evidence", str(report / "isolated")))
     result = subprocess.run(command)
-    require(result.returncode == 0, f"Docker {phase} phase exited {result.returncode}; see {report}")
+    require(result.returncode == 0, f"Docker validation exited {result.returncode}; see {report}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("host", "consumers", "release"))
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
     report = args.evidence.resolve()
     report.mkdir(parents=True, exist_ok=False)
-    subprocess_phase = "host-consumers" if args.phase == "release" else args.phase
-    isolated(subprocess_phase, report)
-    if args.phase == "release":
-        release_main(["hardware", "--evidence", str(report / "hardware")])
-        print(f"Release qualification passed. Evidence in {report}", flush=True)
+    isolated(report)
 
 
 if __name__ == "__main__":

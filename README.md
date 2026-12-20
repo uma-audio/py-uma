@@ -1,18 +1,37 @@
 # py-uma
 
-Python 3.12+ library for local control of Uma speakers.
+`py-uma` is a Python 3.12+ library for discovering and controlling Uma speakers
+on your local network. Use `py_uma.UmaClient` to read speaker state, adjust
+volume, form groups, play media and watch diagnostics.
 
-## Install from this checkout
+## Install the Python library
 
-Use a fresh Python environment. Run these commands at the repository root
-to install the library and [bundled CLI](tools/uma_console/README.md#native-speaker-commands)
-from the same source.
+From the repository root, install the library in a fresh environment.
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 ```
+
+To read a speaker's player state, replace `kitchen.local` with its address.
+
+```python
+import asyncio
+
+from py_uma import Endpoint, UmaClient
+
+
+async def main():
+    async with UmaClient(discover=False) as uma:
+        speaker = await uma.connect(Endpoint("kitchen.local"))
+        print(await uma.player_state(speaker.node_id))
+
+
+asyncio.run(main())
+```
+
+The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
 [native speaker protocol](https://github.com/uma-audio/firmware/blob/fe9181aed295e1815a168afba1ecba6a130c1cb4/ESP/esp32-comms-bridge/docs/speaker-control.md).
@@ -182,16 +201,17 @@ carries the operation handle so the provider can query that speaker later.
 
 ## Operator console
 
-Run `uma-console` in the activated environment. Use arrow keys to select a
-speaker, Tab to move between controls and Q to quit. Use
-`uma-console --no-discovery` for manual connections.
+The `uma-console` distribution depends on the matching `py-uma` library
+and provides the terminal UI and four command-line tools. To install both
+from this checkout, run these commands at the repository root.
 
-| Command | Purpose |
-| --- | --- |
-| `uma-device-control HOST ACTION …` | Run a device command over the production UDP control channel. |
-| `uma-conductor-monitor HOST [--port PORT] [--json]` | Stream monitor samples as a table or JSON Lines. |
-| `uma-audio-trace HOST [HOST …] [--duration S] [--interval-ms MS]` | Capture timing traces. |
-| `uma-bridge-state [ADDRESS]` | Read bridge state. |
+```sh
+python -m pip install -e . -e ./tools/uma_console
+uma-console
+```
+
+See the [console guide](tools/uma_console/README.md) for manual connections,
+device commands, monitoring, audio traces and bridge state.
 
 ## Development
 
@@ -199,12 +219,11 @@ speaker, Tab to move between controls and Q to quit. Use
 Run `python -m ruff check .` and `python -m mypy` from the checkout root.
 Run `python -m pytest` in a loopback-only network with
 `CONDUCTOR_CONTROL_FIXTURE` set to the current native test executable.
-See the [schema check](validation/python-binding-check.md) for regeneration.
-The [release gate](validation/README.md) checks pinned published artifacts.
+See the [schema check](validation/python-binding-check.md) for regeneration
+and [checkout validation](validation/README.md) to build and test both packages.
 
 Use `py_uma.conductor` for
 synchronous Conductor control, `py_uma.device_state` to decode bridge state,
-and `py_uma.device_control` for operator commands. The firmware HIL suite owns
-bench readbacks and media fixtures.
+and `py_uma.device_control` for operator commands.
 Canonical protocol schemas and the native interoperability fixture live in the
 source repositories recorded in `py_uma/_generated/source-pins.toml`.

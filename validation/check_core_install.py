@@ -24,21 +24,17 @@ def check_contents(wheel: Path, sdist: Path) -> None:
         sdist_members = archive.getmembers()
     sdist_names = [member.name.partition("/")[2] for member in sdist_members]
     sdist_files = [member.name.partition("/")[2] for member in sdist_members if member.isfile()]
-    assert all(name.startswith(("py_uma/", "uma_console/")) or ".dist-info/" in name
-               for name in wheel_names)
+    assert all(name.startswith("py_uma/") or ".dist-info/" in name for name in wheel_names)
     assert all(
         name in {".gitignore", "README.md", "pyproject.toml", "PKG-INFO"}
-        or name == "tools/uma_console/FIRMWARE-LICENSE"
-        or name.startswith(("src/py_uma/", "tools/uma_console/src/uma_console/"))
+        or name.startswith("src/py_uma/")
         for name in sdist_files
     )
     for required in ("py.typed", "_speaker.py", "_generated/source-pins.toml",
+                     "_generated/FIRMWARE-LICENSE",
                      *(f"{name}.py" for name in PRODUCTION_MODULES)):
         assert f"py_uma/{required}" in wheel_names
         assert f"src/py_uma/{required}" in sdist_files
-    for module in ("app", "device_control", "bridge_state", "audio_trace", "conductor_monitor"):
-        assert f"uma_console/{module}.py" in wheel_names
-        assert f"tools/uma_console/src/uma_console/{module}.py" in sdist_files
     for artifact, names, prefix in (
         (wheel, wheel_names, "py_uma/"), (sdist, sdist_names, "src/py_uma/")
     ):
@@ -65,7 +61,7 @@ def main() -> None:
         assert module.__file__ and Path(module.__file__).resolve().parent == package, name
     for name in RETIRED_MODULES:
         assert importlib.util.find_spec(f"py_uma.{name}") is None, name
-    for excluded in ("music_assistant", "hil", "conductor_control"):
+    for excluded in ("uma_console", "textual", "music_assistant", "hil", "conductor_control"):
         assert importlib.util.find_spec(excluded) is None, excluded
 
     with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as source:
@@ -75,11 +71,8 @@ def main() -> None:
     assert set(distribution.requires or ()) == {
         "protobuf<8,>=6.33.5",
         "zeroconf<1,>=0.151.5",
-        "textual==8.2.8",
     }
-    assert {entry.name: entry.value for entry in distribution.entry_points} == project["scripts"]
-    for entry in distribution.entry_points:
-        assert entry.group == "console_scripts" and callable(entry.load())
+    assert not distribution.entry_points
     with (package / "_generated" / "source-pins.toml").open("rb") as source:
         pins = tomllib.load(source)
     assert pins["protoc"] == "33.5"

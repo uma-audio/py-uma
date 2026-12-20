@@ -1,6 +1,5 @@
 """Exercise the public provider API against two standalone test speakers."""
 
-import argparse
 import asyncio
 import math
 from contextlib import AsyncExitStack, aclosing
@@ -172,31 +171,3 @@ async def run_provider_smoke(
         leader_after is not None and leader_after.role is Role.STANDALONE,
         "leader did not return to standalone",
     )
-
-
-async def run(args: argparse.Namespace) -> None:
-    async with UmaClient() as client:
-        await run_provider_smoke(
-            client,
-            args.leader,
-            args.follower,
-            args.music_url,
-            args.announcement_url,
-            timeout=args.timeout,
-        )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("leader", type=lambda value: int(value, 16), help="leader's hex node ID")
-    parser.add_argument(
-        "follower", type=lambda value: int(value, 16), help="follower's hex node ID"
-    )
-    parser.add_argument("music_url", help="reachable long-running stereo WAV or FLAC")
-    parser.add_argument("announcement_url", help="reachable short mono WAV")
-    parser.add_argument("--timeout", type=float, default=15.0)
-    asyncio.run(run(parser.parse_args()))
-
-
-if __name__ == "__main__":
-    main()
