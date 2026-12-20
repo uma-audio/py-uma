@@ -2,6 +2,7 @@
 
 import socket
 import time
+from typing import Unpack
 from uuid import uuid4
 
 from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
@@ -11,6 +12,7 @@ from . import _device, conductor
 ACTIONS = _device.ACTIONS
 MEDIA_ACTIONS = _device.MEDIA_ACTIONS
 MEDIA_SUBMIT = _device.MEDIA_SUBMIT
+SPEAKER_ACTIONS = _device.SPEAKER_ACTIONS
 STM32_LOG_LEVELS = _device.STM32_LOG_LEVELS
 STM32_LOG_MODULES = _device.STM32_LOG_MODULES
 media_command = _device.media_command
@@ -46,6 +48,7 @@ def command(
     operation: str | None = None,
     url: str | None = None,
     gain: int | None = None,
+    **speaker: Unpack[_device.SpeakerArguments],
 ) -> tuple[int, bytes]:
     """Encode an operator action for use with an existing bench connection."""
     request = _device.request(
@@ -58,6 +61,7 @@ def command(
         operation=operation,
         url=url,
         gain=gain,
+        **speaker,
     )
     return conductor.command_application(request.SerializeToString())
 
@@ -100,6 +104,15 @@ def decode_reply(action: str, ack: dict, *, operation: str | None = None) -> dic
             "invalid_device_reply" if status == "ok" else status, ack_status=status
         ) from None
     result = _device.admin_reply(reply)
+    if action in SPEAKER_ACTIONS:
+        reason = _device.speaker_result(reply)
+        if status != "ok" or reply.error:
+            raise DeviceControlError(
+                reason.value if reason else status, reply.error, result, ack_status=status
+            )
+        if not _device.valid_speaker_reply(action, reply):
+            raise DeviceControlError("invalid_speaker_reply", reply.error, ack_status=status)
+        return result
     if status != "ok" or reply.error:
         raise DeviceControlError(status, reply.error, result, ack_status=status)
     if action == "check-for-updates" and (
@@ -126,6 +139,7 @@ def run(
     operation: str | None = None,
     url: str | None = None,
     gain: int | None = None,
+    **speaker: Unpack[_device.SpeakerArguments],
 ) -> dict:
     """Verify a UDP subscription, dispatch an operator command, and decode its reply."""
     if action in MEDIA_SUBMIT and operation is None:
@@ -140,6 +154,7 @@ def run(
         operation=operation,
         url=url,
         gain=gain,
+        **speaker,
     )
     if action == "check-for-updates":
         timeout = max(timeout, 65.0)
@@ -164,7 +179,14 @@ def run(
         node_id = int(state["id"], 16)
         if expected_node is not None and node_id != int(expected_node, 16):
             raise DeviceControlError("wrong_node")
-        ack = client.command(host, port, *request, timeout=timeout, expected_node_id=node_id)
+        ack = client.command(
+            host,
+            port,
+            *request,
+            timeout=timeout,
+            expected_node_id=node_id,
+            retry_busy=action in SPEAKER_ACTIONS,
+        )
         return decode_reply(action, ack, operation=operation)
     finally:
         client.close()

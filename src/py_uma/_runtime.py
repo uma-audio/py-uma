@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from zeroconf import Zeroconf
 from zeroconf.asyncio import AsyncZeroconf
@@ -22,6 +22,9 @@ from .models import (
     NodeSnapshot,
     SourceAction,
 )
+
+if TYPE_CHECKING:
+    from ._speaker import SpeakerControl
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +54,7 @@ class Transport(Protocol):
         *,
         timeout: float,
         expected_watch: tuple[int, int] | None = None,
+        retry_busy_until: float | None = None,
     ) -> CommandAck: ...
 
 
@@ -123,6 +127,7 @@ class Runtime:
     player: Player | None = None
     media: Media | None = None
     diagnostics: Diagnostics | None = None
+    speaker: "SpeakerControl | None" = None
 
 
 @asynccontextmanager
@@ -132,6 +137,7 @@ async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncItera
     from ._discovery import open_discovery
     from ._media import DeviceMedia
     from ._player import PlayerControl
+    from ._speaker import SpeakerControl
     from ._transport import AsyncTransport
 
     async with AsyncExitStack() as stack:
@@ -148,4 +154,5 @@ async def open_runtime(config: ClientConfig, nodes: NodeDirectory) -> AsyncItera
             player=player,
             media=DeviceMedia(transport, nodes, discovery.current_watch),
             diagnostics=diagnostics,
+            speaker=SpeakerControl(transport, nodes, discovery.current_watch, diagnostics),
         )

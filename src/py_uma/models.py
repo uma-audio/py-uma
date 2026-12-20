@@ -1,5 +1,6 @@
 """Immutable state reported by Uma nodes or by a media operation."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntFlag, StrEnum
 
@@ -165,6 +166,9 @@ class NodeSnapshot:
     codec: CodecSettings | None = None
     stream_codec: Codec | None = None
     settings: NodeSettings | None = None
+    publisher_id: NodeId | None = None
+    publisher_instance: int | None = None
+    publisher_source: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,3 +215,105 @@ class MediaStatus:
     state: MediaState
     position_frames: int
     error: str | None = None
+
+
+class PlayerAction(StrEnum):
+    """Native actions on the addressed speaker, independent of provider operation IDs."""
+
+    PLAY = "play"
+    PAUSE = "pause"
+    STOP = "stop"
+    STOP_ANNOUNCEMENT = "stop_announcement"
+    SET_VOLUME = "set_volume"
+    VOLUME_UP = "volume_up"
+    VOLUME_DOWN = "volume_down"
+    SET_MUTED = "set_muted"
+    PLAY_URL = "play_url"
+    ANNOUNCE = "announce"
+
+
+class SpeakerPlayback(StrEnum):
+    UNKNOWN = "unknown"
+    IDLE = "idle"
+    BUFFERING = "buffering"
+    PLAYING = "playing"
+    PAUSED = "paused"
+    ANNOUNCING = "announcing"
+
+
+class SpeakerResult(StrEnum):
+    ACCEPTED = "accepted"
+    INVALID = "invalid"
+    CONFLICT = "conflict"
+    UNSUPPORTED = "unsupported"
+    UNAVAILABLE = "unavailable"
+    STALE_CATALOG = "stale_catalog"
+
+
+class FeatureKind(StrEnum):
+    NUMBER = "number"
+    TEXT = "text"
+    SELECT = "select"
+
+
+@dataclass(frozen=True, slots=True)
+class MediaFormat:
+    format: str
+    sample_rate_hz: int
+    channels: int
+    bits_per_sample: int
+    announcement: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerInfo:
+    node_id: NodeId
+    manufacturer: str
+    model: str
+    player_actions: tuple[PlayerAction, ...]
+    formats: tuple[MediaFormat, ...]
+    catalog_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class Feature:
+    """One advertised sensor or selector. Identity is the node ID and stable key."""
+
+    id: int
+    key: str
+    kind: FeatureKind
+    unit: str
+    decimals: int
+    measurement: bool
+    diagnostic: bool
+    choices: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerCatalog:
+    info: SpeakerInfo
+    features: Mapping[str, Feature]
+
+    @property
+    def catalog_revision(self) -> int:
+        return self.info.catalog_revision
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerState:
+    """Playback and the local volume fraction and mute state."""
+
+    playback: SpeakerPlayback
+    volume: float
+    muted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerSnapshot:
+    """A complete sample. Missing readings are None, unsupported keys are absent."""
+
+    node_id: NodeId
+    catalog: SpeakerCatalog
+    player: PlayerState
+    values: Mapping[str, float | str | None]
+    received_at: float

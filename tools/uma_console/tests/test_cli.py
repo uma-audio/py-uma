@@ -18,11 +18,11 @@ from validation.udp_group import UdpGroup, open_udp_group, pb
 
 pytestmark = pytest.mark.asyncio
 
-LEGACY_PATHS = {
-    "uma-device-control": "ESP/esp32-comms-bridge/tools/device_control.py",
-    "uma-conductor-monitor": "ESP/conductor/tools/cli/conductor_monitor.py",
-    "uma-audio-trace": "tools/hil/audio_trace.py",
-    "uma-bridge-state": "tools/hil/bridge_state.py",
+MODULES = {
+    "uma-device-control": "uma_console.device_control",
+    "uma-conductor-monitor": "uma_console.conductor_monitor",
+    "uma-audio-trace": "uma_console.audio_trace",
+    "uma-bridge-state": "uma_console.bridge_state",
 }
 URL = "https://player.local:8097/track.wav?signature=a%2Fb%3D&token=abcd"
 TRACK = "test_track-0"
@@ -33,10 +33,7 @@ def invocations(tool):
     executable = Path(sys.executable).parent / tool
     assert executable.is_file(), f"install the console wheel before running tests ({executable})"
     yield (str(executable),)
-    if firmware := os.environ.get("UMA_LEGACY_FIRMWARE"):
-        original = Path(firmware) / LEGACY_PATHS[tool]
-        assert original.is_file(), original
-        yield (sys.executable, str(original))
+    yield (sys.executable, "-m", MODULES[tool])
 
 
 @asynccontextmanager
@@ -74,13 +71,15 @@ async def run(entry, *options, overrides=None):
         return await result(process)
 
 
-@pytest.mark.parametrize("tool", tuple(LEGACY_PATHS))
-async def test_legacy_help_has_the_same_arguments(tool):
+@pytest.mark.parametrize("tool", tuple(MODULES))
+async def test_entry_point_and_module_help_have_the_same_arguments(tool):
     outputs = []
     for entry in invocations(tool):
         status, text, stderr = await run(entry, "--help")
         assert status == 0 and text.startswith("usage: ") and not stderr
-        outputs.append(text.replace(Path(entry[-1]).name, tool).split())
+        # argparse renders the program name differently under python -m.
+        assert "[-h]" in text
+        outputs.append(text.split("[-h]", 1)[1].split())
     assert all(text == outputs[0] for text in outputs)
 
 
@@ -162,7 +161,7 @@ def admin_reply(request, field, action):
 @pytest.mark.parametrize(
     ("action", "flags", "field"), DEVICE_ACTIONS, ids=[row[0] for row in DEVICE_ACTIONS]
 )
-async def test_device_actions_dispatch_and_emit_legacy_json(action, flags, field):
+async def test_device_actions_dispatch_and_emit_json(action, flags, field):
     observed = []
 
     def application(_, body):
@@ -583,3 +582,82 @@ async def test_bridge_state_explicit_default_and_bad_responses(debug_http):
         )
         assert [path for path, _ in requests] == ["/api/system/state"] * 4
     assert all(view == views[0] for view in views)
+
+
+async def test_native_speaker_commands_preserve_revision_and_argument_presence():
+    revision = 2**64 - 17
+    seen = []
+
+    def application(_, body):
+        command = bridge.DeviceCommand.FromString(body)
+        seen.append(command)
+        if command.HasField("speaker_info"):
+            reply = bridge.DeviceReply(
+                speaker_info={
+                    "manufacturer": "Uma",
+                    "model": "Test",
+                    "catalog_revision": revision,
+                }
+            )
+        elif command.HasField("feature_page"):
+            reply = bridge.DeviceReply(
+                feature_page={
+                    "catalog_revision": revision,
+                    "features": [
+                        {"id": 7, "key": "panel_heater", "kind": "SELECT", "choices": ["off"]}
+                    ],
+                }
+            )
+        elif command.HasField("player_state"):
+            reply = bridge.DeviceReply(player_state={"playback": "IDLE"})
+        else:
+            reply = bridge.DeviceReply(speaker_result=bridge.SPEAKER_ACCEPTED)
+        return pb.ACK_STATUS_OK, reply.SerializeToString()
+
+    async with open_udp_group(application=application) as group:
+        node = group.follower
+        entry = next(invocations("uma-device-control"))
+
+        async def invoke(action, *args):
+            code, out, err = await run(
+                entry,
+                HOST,
+                action,
+                "--port",
+                str(node.endpoint.control_port),
+                "--node-id",
+                f"{node.node_id:x}",
+                *args,
+            )
+            assert code == 0 and not err
+            return json.loads(out)
+
+        info = (await invoke("speaker-info"))["speaker_info"]
+        assert info["catalog_revision"] == str(revision)
+        page = (
+            await invoke(
+                "feature-page", "--catalog-revision", info["catalog_revision"], "--cursor", "0"
+            )
+        )["feature_page"]
+        assert page["catalog_revision"] == str(revision)
+        assert seen[-1].feature_page.catalog_revision == revision
+        assert (
+            await invoke(
+                "set-feature",
+                "--catalog-revision",
+                page["catalog_revision"],
+                "--feature-id",
+                "7",
+                "--choice",
+                "0",
+            )
+        )["speaker_result"] == "accepted"
+        assert seen[-1].set_feature == bridge.FeatureWrite(
+            catalog_revision=revision, id=7, choice=0
+        )
+        assert (await invoke("player-state"))["player_state"]["muted"] is False
+        await invoke("player-command", "--player-action", "set_muted", "--no-muted")
+        assert seen[-1].player_command == bridge.PlayerCommand(action="SET_MUTED", muted=False)
+        await invoke("player-command", "--player-action", "set_volume", "--volume", "0")
+        assert seen[-1].player_command == bridge.PlayerCommand(action="SET_VOLUME", volume=0)
+        assert not group.leader.commands

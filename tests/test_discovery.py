@@ -15,7 +15,7 @@ from py_uma._runtime import ClientConfig
 from validation.network_isolation import require_isolated_network
 
 _SERVICE_TYPE = "_conductor._udp.local."
-_CTL = {b"id": b"00000000000000a1", b"cv": b"1", b"ctl": b"4055", b"v": b"2"}
+_CTL = {b"id": b"00000000000000a1", b"cv": b"1", b"ctl": b"4055", b"v": b"3"}
 _NODE = 0xA1
 _IP = "192.0.2.2"
 
@@ -177,6 +177,11 @@ async def test_cached_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
 @pytest.mark.parametrize(
     "patch",
     [
+        {b"v": None},
+        {b"v": b""},
+        {b"v": b"2"},
+        {b"v": b"03"},
+        {b"v": b"9"},
         {b"cv": None},
         {b"cv": b"2"},
         {b"cv": b"01"},
@@ -197,7 +202,8 @@ async def test_invalid_control_advertisement_is_not_watched(mdns, patch):
     async with discovery.open_discovery(
         _config(browse=True, zeroconf=mdns), nodes, transport
     ) as registry:
-        mdns.record("Bad", _info("Bad", txt={**_CTL, **patch}))
+        txt = {key: value for key, value in {**_CTL, **patch}.items() if value is not None}
+        mdns.record("Bad", _info("Bad", txt=txt))
         await _until(
             lambda: ("bad." + _SERVICE_TYPE) in registry._services and not registry._lookups
         )
@@ -209,12 +215,11 @@ async def test_invalid_control_advertisement_is_not_watched(mdns, patch):
     ("port", "text", "expected_audio"),
     [
         (0, _CTL, None),
-        (4070, {**_CTL, b"v": b"9"}, None),
         (4070, {key.upper(): value for key, value in _CTL.items()}, 4070),
     ],
 )
 @pytest.mark.asyncio
-async def test_audio_compatibility_is_independent_of_control(mdns, port, text, expected_audio):
+async def test_current_advertisement_audio_port_and_uppercase_keys(mdns, port, text, expected_audio):
     transport, nodes = Transport(), NodeDirectory()
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Audio", _info("Audio", port=port, txt=text))
@@ -301,8 +306,9 @@ async def test_dns_multiple_ipv4_and_duplicate_instances_fail_over(mdns):
 
 
 @pytest.mark.parametrize("goodbye", [False, True])
+@pytest.mark.parametrize("version", [b"v", b"cv"])
 @pytest.mark.asyncio
-async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye):
+async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye, version):
     transport, nodes = Transport(), NodeDirectory()
     endpoint = Endpoint(_IP, 4055, 4070)
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
@@ -315,7 +321,7 @@ async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye
             assert nodes.resolve(_NODE) == endpoint
         mdns.record(
             "Speaker",
-            _info("Speaker", txt={**_CTL, b"cv": b"2"}),
+            _info("Speaker", txt={**_CTL, version: b"2"}),
             ServiceStateChange.Added if goodbye else ServiceStateChange.Updated,
         )
         await _until(lambda: not transport.watches)

@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from .models import GroupChange, MediaOperation, NodeId
+from .models import GroupChange, MediaOperation, NodeId, SpeakerResult
 
 
 class UmaError(Exception):
@@ -33,6 +33,8 @@ class AckStatus(StrEnum):
     UNKNOWN_SOURCE = "unknown_source"
     FAILED = "failed"
     BUSY = "busy"
+    STALE_REVISION = "stale_revision"
+    INCOMPLETE = "incomplete"
 
 
 class CommandRejected(UmaError):
@@ -46,12 +48,14 @@ class CommandRejected(UmaError):
         detail: str | None = None,
         device_error: int | None = None,
         operation: MediaOperation | None = None,
+        speaker_result: SpeakerResult | None = None,
     ) -> None:
         self.node_id = node_id
         self.status = status
         self.detail = detail
         self.device_error = device_error
         self.operation = operation
+        self.speaker_result = speaker_result
         super().__init__(detail or f"Uma node {node_id:016x} returned {status}")
 
 

@@ -318,7 +318,7 @@ class UdpGroup:
             addresses=[socket.inet_aton(node.endpoint.host)],
             port=node.audio_port,
             properties={
-                b"v": b"2",
+                b"v": b"3",
                 b"cv": b"1",
                 b"id": f"{node.node_id:016x}".encode(),
                 b"ctl": str(node.endpoint.control_port).encode(),

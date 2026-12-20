@@ -269,7 +269,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
 
     def announce(peer, change):
         mdns.record(label, _info(label, addresses=(peer.endpoint.host,), port=peer.endpoint.audio_port,
-                                 txt={b"id": f"{peer.node_id:016x}".encode(), b"cv": b"1",
+                                 txt={b"id": f"{peer.node_id:016x}".encode(), b"v": b"3", b"cv": b"1",
                                       b"ctl": str(peer.endpoint.control_port).encode()}), change)
 
     with Peer() as old, Peer() as new:

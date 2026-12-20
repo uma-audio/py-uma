@@ -1,27 +1,20 @@
 # Uma Console
 
 Terminal controls and diagnostic capture for Uma speakers. Requires Python 3.12
-or later and the matching private py-uma wheel.
+or later and current firmware with Conductor audio v3 and control v1.
 
-## Install
+## Install from this checkout
 
-Use a dedicated environment for the console. Authenticate GitHub CLI with read
-access to `uma-audio/py-uma`. Run this from the directory containing this README
-to install the console and its pinned core wheel. [Private core wheel asset](https://api.github.com/repos/uma-audio/py-uma/releases/assets/804628943)
+Run these commands from the py-uma repository root to install the console
+and its matching core together.
 
 ```sh
 python3.12 -m venv .venv
-wheel=py_uma-0.1.0rc2-py3-none-any.whl
-(
-    set -o noclobber
-    gh api --hostname github.com -H 'Accept: application/octet-stream' \
-        "repos/uma-audio/py-uma/releases/assets/804628943" > "$wheel"
-) &&
-    printf '%s  %s\n' 50a4f9a9d79eb3770341cc64f078f4615eefc1a818375e26beda3adf796ab2a0 "$wheel" | sha256sum --check - &&
-    .venv/bin/python -m pip install "./$wheel" .
+. .venv/bin/activate
+python -m pip install -e .
 ```
 
-Run `.venv/bin/uma-console`. The left pane lists discovered speakers and shows
+Run `uma-console`. The left pane lists discovered speakers and shows
 the selected speaker's latest state. Select a speaker with the arrow keys or the
 mouse. Use Tab to move between controls and Q to quit. The Speaker tab allows
 manual connection by IPv4 address or hostname. The control port defaults to
@@ -55,8 +48,9 @@ uma-bridge-state [ADDRESS]
 ```
 
 - `uma-device-control --help` lists actions and options for Bluetooth pairing and
-  bonds, naming, restart and reset, Wi-Fi clear, log levels, update checks and
-  media. Each command prints a JSON reply on success. Set `--node-id` to
+  bonds, naming, restart and reset, Wi-Fi clear, log levels, update checks,
+  media and native speaker controls. Each command prints a JSON reply on success.
+  Set `--node-id` to
   verify the addressed speaker before dispatch.
 - `uma-conductor-monitor` prints each resource sample in a table or as JSON
   Lines. Press Ctrl-C to end the stream.
@@ -75,20 +69,46 @@ uma-audio-trace kitchen.local studio.local --duration 10
 HIL_BRIDGE=kitchen.local uma-bridge-state
 ```
 
+## Native speaker commands
+
+```sh
+uma-device-control kitchen.local speaker-info
+uma-device-control kitchen.local player-state
+uma-device-control kitchen.local player-command --player-action set_volume --volume 0.25
+uma-device-control kitchen.local player-command --player-action set_muted --no-muted
+```
+
+Copy `speaker_info.catalog_revision` into `revision` exactly as printed. JSON
+represents this 64-bit value as a decimal string. Start with cursor zero and
+repeat with each `next_cursor` until it is zero. Set `selector_id` to a
+`SELECT` feature's numeric ID from those pages. Check its ordered choices
+before sending the first choice (index zero).
+
+```sh
+uma-device-control kitchen.local feature-page --catalog-revision "$revision" --cursor 0
+uma-device-control kitchen.local set-feature --catalog-revision "$revision" \
+    --feature-id "$selector_id" --choice 0
+```
+
+A successful write means accepted. Check applied values with
+`UmaClient.watch_speaker`. On `stale_catalog`, restart discovery and check
+the new choices. Use `--node-id HEX` to verify the speaker before each write.
+Native `play_url` and `announce` take `--url` without `--id` or `--gain`.
+Use a trusted LAN since control packets carry the URL in clear text.
+
 ## Test
 
-Test the installed console wheel and matching core wheel in the same isolated
-environment. From the py-uma checkout root, add the checkout and its core test
-fixtures to the test runner's import path. The CLI subprocesses run outside the
-checkout against the installed packages. Set `CONDUCTOR_CONTROL_FIXTURE` to the
-pinned native test executable. Set `UMA_LEGACY_FIRMWARE` to the pinned firmware
-checkout with its pinned Conductor submodule to run the same cases with the
-original scripts.
+Test the installed CLI and Python modules against simulated speakers. Run in a
+loopback-only network with `CONDUCTOR_CONTROL_FIXTURE` set to the native test
+executable. From the repository root, build and install both wheels together
+in a fresh environment.
 
 ```sh
 python -m pip install -r tools/uma_console/requirements-dev.txt
-python -m build --no-isolation tools/uma_console
-python -m pip install tools/uma_console/dist/uma_console-0.1.0rc3-py3-none-any.whl
+python -m build --wheel --no-isolation
+python -m build --wheel --no-isolation tools/uma_console
+python -m pip install dist/py_uma-0.1.0rc4.dev0-py3-none-any.whl \
+    tools/uma_console/dist/uma_console-0.1.0rc4.dev0-py3-none-any.whl
 PYTHONPATH="$PWD:$PWD/tests" python -m pytest tools/uma_console/tests
 ```
 
