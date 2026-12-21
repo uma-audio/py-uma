@@ -34,14 +34,16 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/58dfc24f2e3fa5a78674bdd7c091794d924e48e9/ESP/esp32-comms-bridge/docs/speaker-control.md).
-DNS-SD discovery accepts Conductor audio v3 or v4 with control v1 (`cv=1`).
-It reads the audio port from SRV and the control port from TXT `ctl`.
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/9a32bf52bf55ead4085bbd61ace94c4fcdb65b93/ESP/esp32-comms-bridge/docs/speaker-control.md).
+DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
+It reads the audio port from SRV and the control port from TXT `ctl`. A
+conflicting version for the same speaker and control address disables that
+route, including manual entries, until the record changes or expires.
+
 For a manual connection, pass an `Endpoint` with the speaker's IPv4 address
 or hostname and control port. Include `audio_port` for a manual group leader.
-Group members must use the same audio version. `NodeSnapshot.audio_version`
-is the advertised version or `None` without DNS-SD. Before joining, the client
-also checks manual connections when their input reports identify the version.
+The client checks the control header and state on manual and discovered
+connections. Speakers check the audio header when joining a group.
 
 Use one async `UmaClient` context per controller and persist its
 `installation_id` across restarts. Address speakers by stable node ID.
@@ -174,10 +176,10 @@ async def play_rooms(leader_id, follower_id, track_url, clip_url, *, zeroconf=No
 
 ## Single-speaker groups
 
-On supported firmware, call `await uma.set_single_speaker(leader_id, True)`
+Call `await uma.set_single_speaker(leader_id, True)`
 on an existing group. Use `set_volume` on its leader for the shared level
 and mute. `NodeSnapshot.single_speaker` is true on all bonded speakers, false
-when the mode is off and `None` on older firmware. The leader keeps its role
+when the mode is off and `None` until node state arrives. The leader keeps its role
 even when all followers are offline.
 
 Pass `False` to return to ordinary grouping before changing membership.
@@ -186,13 +188,13 @@ cannot reconnect can be released with `await uma.leave(follower_id)`.
 
 ## Playout latency
 
-On audio v4, `Source.latency_ms` reports the configured latency of a local
-input. `NodeSettings.latency_ms` is the shared value or `None` if inputs
-differ. Calling `await uma.set_settings(node_id, NodeSettings(latency_ms=200))`
+`Source.latency_ms` reports the configured latency of a local input.
+`NodeSettings.latency_ms` is the shared value or `None` if inputs differ or
+none are reported. Calling `await uma.set_settings(node_id, NodeSettings(latency_ms=200))`
 updates every local input on that speaker, including on a follower. Each
 input uses the new value from its next segment. The client sends separate
-commands, so check the individual settings if a write fails. Older firmware
-uses the original speaker setting and reports `None` for each input.
+commands, so check the individual settings if a write fails. Each input
+accepts 50 ms up to the speaker's playout limit, at most 65535 ms.
 
 ## Network media
 

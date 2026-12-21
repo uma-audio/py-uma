@@ -76,12 +76,12 @@ async def test_public_discovery_and_projected_updates_are_ordered_and_immutable(
         leader, follower = group.nodes
         leader.node.level = 0
         leader.node.playing = False
-        leader.sources.sources.add(
-            id=6,
+        leader.add_source(
+            6,
             name="Bluetooth",
             kind=pb.SOURCE_KIND_BLUETOOTH,
             selected=True,
-            capabilities=pb.CAPABILITY_PLAY | pb.CAPABILITY_METADATA,
+            capabilities=pb.CAPABILITY_METADATA,
         )
         leader.node.selected_source = 6
         leader.playing = pb.NowPlaying(
@@ -103,7 +103,8 @@ async def test_public_discovery_and_projected_updates_are_ordered_and_immutable(
             assert first.selected_source_id == 6
             assert first.sources is not None
             assert (
-                first.sources[0].capabilities == SourceCapability.PLAY | SourceCapability.METADATA
+                first.sources[0].capabilities
+                == SourceCapability.PLAY | SourceCapability.PAUSE | SourceCapability.METADATA
             )
             with pytest.raises(FrozenInstanceError):
                 first.sources[0].priority = 8
@@ -211,18 +212,15 @@ async def test_manual_connect_filters_partial_grants_and_late_state_after_loss(m
             assert lost.members == first.members
 
 
-@pytest.mark.parametrize("version", [3, 4])
-async def test_dns_sd_preserves_audio_version_and_srv_port_for_join_and_reports_publisher(version):
+async def test_dns_sd_uses_srv_port_for_join_and_reports_publisher():
     async with open_udp_group() as group:
         leader, follower = group.nodes
-        leader.audio_version = follower.audio_version = version
         leader.node.publisher_id = leader.node_id
         leader.node.publisher_instance = 23
         leader.node.publisher_source = 4
         async with group.advertise() as zeroconf, UmaClient(zeroconf=zeroconf) as client:
             first, second = await discover_pair(client, leader.node_id, follower.node_id, timeout=5)
             assert first.endpoint == leader.endpoint and second.endpoint == follower.endpoint
-            assert first.audio_version == second.audio_version == version
             assert first.publisher_id == leader.node_id
             assert first.publisher_instance == 23 and first.publisher_source == 4
             joined = await client.join(follower.node_id, leader.node_id, timeout=2)
@@ -230,42 +228,27 @@ async def test_dns_sd_preserves_audio_version_and_srv_port_for_join_and_reports_
             assert follower.commands[0].join.leader.port == leader.audio_port
 
 
-async def test_dns_sd_rejects_mixed_audio_versions_before_join():
-    async with open_udp_group() as group:
-        leader, follower = group.nodes
-        leader.audio_version = 4
-        follower.node.single_speaker = False
-        follower.sources.sources.add(id=1, latency_ms=500)
-        async with group.advertise() as zeroconf, UmaClient(zeroconf=zeroconf) as client:
-            await discover_pair(client, leader.node_id, follower.node_id, timeout=5)
-            with pytest.raises(CommandRejected, match="audio versions") as error:
-                await client.join(follower.node_id, leader.node_id)
-            assert error.value.status is AckStatus.NOT_SUPPORTED
-            with pytest.raises(CommandRejected):
-                await client.set_single_speaker(follower.node_id, True)
-            with pytest.raises(CommandRejected):
-                await client.set_settings(follower.node_id, NodeSettings(latency_ms=150))
-            assert not follower.commands
-
-
-async def test_manual_join_uses_complete_source_reports_without_assuming_an_advertisement():
+@pytest.mark.parametrize("missing", ["single_speaker", "latency_ms", "capabilities"])
+async def test_manual_connection_requires_current_state_fields(missing):
     async with open_udp_group() as group, UmaClient(discover=False) as client:
-        leader, follower = group.nodes
-        leader.sources.sources.add(id=1, latency_ms=500)
-        follower.sources.sources.add(id=1)
-        snapshots = await connect(client, leader, follower)
-        assert all(node.audio_version is None for node in snapshots)
-        with pytest.raises(CommandRejected, match="audio versions"):
-            await client.join(follower.node_id, leader.node_id)
-        assert not follower.commands
-        leader.sources.sources.add(id=2)
-        leader.changed()
-        await observed(client, leader, lambda node: len(node.sources) == 2)
-        with pytest.raises(CommandRejected):
-            await client.set_settings(leader.node_id, NodeSettings(latency_ms=150))
-        assert not leader.commands
-        joined = await client.join(follower.node_id, leader.node_id)
-        assert joined.node.role is Role.FOLLOWER
+        peer = group.leader
+        peer.add_source(1)
+        message = peer.node if missing == "single_speaker" else peer.sources.sources[0]
+        message.ClearField(missing)
+        with pytest.raises(TimeoutError):
+            await client.connect(peer.endpoint, expected_node_id=peer.node_id, timeout=0.25)
+        assert not peer.commands
+
+
+async def test_latency_without_local_inputs_is_unavailable():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        peer = group.leader
+        (snapshot,) = await connect(client, peer)
+        assert snapshot.settings.latency_ms is None
+        with pytest.raises(CommandRejected) as refused:
+            await client.set_settings(peer.node_id, NodeSettings(150, ChannelSelection.LEFT))
+        assert refused.value.status is AckStatus.NOT_SUPPORTED
+        assert not peer.commands
 
 
 async def test_join_and_leave_converge_on_both_sides_and_repeat_without_rpc():
@@ -305,18 +288,13 @@ async def test_join_and_leave_converge_on_both_sides_and_repeat_without_rpc():
         assert [command.WhichOneof("kind") for command in leader.commands] == ["leave"]
 
 
-async def test_single_speaker_is_optional_and_protects_the_existing_group():
+async def test_single_speaker_protects_the_existing_group():
     async with open_udp_group(count=4) as group, UmaClient(discover=False) as client:
         leader, left, right, other = group.nodes
         group.join(left, leader)
         group.join(right, leader)
-        for peer in (leader, left, right):
-            peer.node.single_speaker = False
-        current, *_, legacy = await connect(client, *group.nodes)
-        assert current.single_speaker is False and legacy.single_speaker is None
-        with pytest.raises(CommandRejected) as unsupported:
-            await client.set_single_speaker(other.node_id, True)
-        assert unsupported.value.status is AckStatus.NOT_SUPPORTED
+        current, *_ = await connect(client, *group.nodes)
+        assert current.single_speaker is False
         with pytest.raises(CommandRejected) as follower:
             await client.set_single_speaker(right.node_id, True)
         assert follower.value.status is AckStatus.NOT_LEADER
@@ -598,14 +576,38 @@ async def test_new_epoch_cannot_satisfy_old_ack_readback(monkeypatch):
         assert len(node.commands) == 1
 
 
+async def test_reboot_requires_fresh_valid_state_before_control_resumes(monkeypatch):
+    monkeypatch.setattr(conductor, "KEEPALIVE", 0.04)
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        peer = group.leader
+        peer.add_source(1)
+        await connect(client, peer)
+        peer.node.ClearField("single_speaker")
+        peer.node.name = "Restarted"
+        peer.reboot()
+        await observed(client, peer, lambda node: node.availability is Availability.STALE)
+        async with asyncio.timeout(2):
+            while peer.sequence < 2:
+                await asyncio.sleep(0.01)
+        assert client.get_node(peer.node_id).availability is Availability.STALE
+        with pytest.raises(NodeUnavailable):
+            await client.set_volume(peer.node_id, level=0.15)
+        with pytest.raises(NodeUnavailable):
+            await client.speaker_info(peer.node_id)
+        assert not peer.commands
+
+        peer.node.single_speaker = False
+        peer.heartbeat()
+        current = await observed(client, peer, lambda node: node.availability is Availability.ONLINE)
+        assert current.name == "Restarted" and current.single_speaker is False
+        await client.set_volume(peer.node_id, level=0.15)
+        assert len(peer.commands) == 1
+
+
 async def test_source_capabilities_and_forwarded_confirmation_use_leader_track():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         leader, follower = group.nodes
-        leader.sources.sources.add(
-            id=2,
-            priority=9,
-            capabilities=(pb.CAPABILITY_PLAY | pb.CAPABILITY_PAUSE | pb.CAPABILITY_NEXT),
-        )
+        leader.add_source(2, priority=9, capabilities=pb.CAPABILITY_NEXT)
         # A source can remain the current playback target after losing selection.
         leader.playing = pb.NowPlaying(source=2, title="First track", position_ms=0)
         group.join(follower, leader)
@@ -639,6 +641,21 @@ async def test_source_capabilities_and_forwarded_confirmation_use_leader_track()
         assert len(leader.commands) == 1
 
 
+@pytest.mark.parametrize("missing", ["publisher_id", "publisher_instance"])
+async def test_playback_never_assumes_the_leader_publishes(missing):
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader = group.leader
+        leader.add_source(2, selected=True)
+        leader.node.selected_source = 2
+        leader.playing = pb.NowPlaying(source=2)
+        leader.node.ClearField(missing)
+        await connect(client, leader)
+        assert client.active_source(leader.node_id) is None
+        with pytest.raises(NodeUnavailable):
+            await client.source_action(leader.node_id, SourceAction.PLAY)
+        assert not leader.commands
+
+
 def remote_source(group: UdpGroup) -> None:
     leader, publisher = group.leader, group.follower
     for member in group.nodes[1:]:
@@ -648,9 +665,9 @@ def remote_source(group: UdpGroup) -> None:
         member.node.publisher_instance = 23
         member.node.publisher_source = 7
     publisher.node.selected_source = 7
-    publisher.sources.sources.add(id=7, capabilities=pb.CAPABILITY_NEXT | pb.CAPABILITY_PREVIOUS)
+    publisher.add_source(7, capabilities=pb.CAPABILITY_NEXT)
     # Source IDs are local. Only the publisher's capabilities apply.
-    leader.sources.sources.add(id=7, capabilities=pb.CAPABILITY_PAUSE)
+    leader.add_source(7, capabilities=pb.CAPABILITY_PREVIOUS)
     leader.playing = pb.NowPlaying(source=7, title="First track")
 
 
@@ -664,7 +681,7 @@ async def test_remote_source_uses_publisher_capabilities_and_confirms_on_leader(
         for member in group.nodes:
             assert client.active_source(member.node_id) == source
         with pytest.raises(CommandRejected) as rejected:
-            await client.source_action(leader.node_id, SourceAction.PAUSE)
+            await client.source_action(leader.node_id, SourceAction.PREVIOUS)
         assert rejected.value.status is AckStatus.NOT_SUPPORTED
         assert rejected.value.node_id == publisher.node_id
         assert not leader.commands
@@ -678,8 +695,10 @@ async def test_remote_source_uses_publisher_capabilities_and_confirms_on_leader(
         leader.command_hook = forward
         skipped = await client.source_action(leader.node_id, SourceAction.NEXT)
         assert skipped.node_id == leader.node_id and skipped.now_playing.title == "Next track"
-        previous = await client.source_action(other.node_id, SourceAction.PREVIOUS)
-        assert previous.node_id == leader.node_id and previous.now_playing.title == "Previous track"
+        playing = await client.source_action(other.node_id, SourceAction.PLAY)
+        assert (
+            playing.node_id == leader.node_id and playing.now_playing.state is PlaybackState.PLAYING
+        )
         assert len(leader.commands) == len(other.commands) == 1
         assert not publisher.commands
 
@@ -782,7 +801,7 @@ async def test_leader_forwarded_skip_requires_changed_metadata_on_the_same_strea
 async def test_forwarded_skip_does_not_use_track_change_before_dispatch():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         leader, follower = group.nodes
-        leader.sources.sources.add(id=2, capabilities=pb.CAPABILITY_NEXT)
+        leader.add_source(2, capabilities=pb.CAPABILITY_NEXT)
         leader.playing = pb.NowPlaying(source=2, title="First track")
         group.join(follower, leader)
         await connect(client, *group.nodes)
@@ -817,11 +836,18 @@ async def test_latency_on_local_inputs_is_independent_of_the_running_segment():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         leader, follower = group.nodes
         group.join(follower, leader)
-        follower.sources.sources.add(id=1, latency_ms=75)
-        follower.sources.sources.add(id=3, latency_ms=500)
+        follower.add_source(1, latency_ms=75)
+        follower.add_source(3)
         (before,) = await connect(client, follower)
         assert before.settings.latency_ms is None
         assert [s.latency_ms for s in before.sources] == [75, 500]
+
+        for invalid in (0, 49, 65536):
+            with pytest.raises(ValueError):
+                await client.set_settings(
+                    follower.node_id, NodeSettings(invalid, ChannelSelection.LEFT)
+                )
+        assert not follower.commands
 
         updated = await client.set_settings(
             follower.node_id, NodeSettings(200, ChannelSelection.LEFT)
@@ -832,7 +858,7 @@ async def test_latency_on_local_inputs_is_independent_of_the_running_segment():
         assert follower.node.latency_ms == 100
         assert not leader.commands
         settings, first, second = follower.commands
-        assert not settings.set_settings.HasField("latency_ms")
+        assert settings.set_settings == pb.SetSettings(channel_selection=pb.CHANNEL_SELECTION_LEFT)
         assert first.set_source_latency == pb.SetSourceLatency(source=1, latency_ms=200)
         assert second.set_source_latency == pb.SetSourceLatency(source=3, latency_ms=200)
 
@@ -840,8 +866,8 @@ async def test_latency_on_local_inputs_is_independent_of_the_running_segment():
 async def test_latency_requires_readback_from_every_local_input():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         node = group.leader
-        node.sources.sources.add(id=1, latency_ms=500)
-        node.sources.sources.add(id=2, latency_ms=500)
+        node.add_source(1)
+        node.add_source(2)
         await connect(client, node)
         node.command_hook = lambda command: (
             pb.ACK_STATUS_OK if command.set_source_latency.source == 1 else None
@@ -851,13 +877,13 @@ async def test_latency_requires_readback_from_every_local_input():
         assert [command.set_source_latency.source for command in node.commands] == [1, 2]
 
 
-async def test_queued_latency_cannot_cross_a_reboot_to_legacy_firmware(monkeypatch):
+async def test_queued_latency_cannot_cross_a_reboot_with_identical_inputs(monkeypatch):
     monkeypatch.setattr(conductor, "KEEPALIVE", 0.04)
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         node = group.leader
-        node.sources.sources.add(id=1, latency_ms=500)
+        node.add_source(1)
         await connect(client, node)
         release = threading.Event()
         busy = loop.run_in_executor(None, release.wait, 5)
@@ -865,9 +891,8 @@ async def test_queued_latency_cannot_cross_a_reboot_to_legacy_firmware(monkeypat
         try:
             await pending(queued)
             node.reboot()
-            node.node.name = "Legacy"
-            node.sources.sources[0].ClearField("latency_ms")
-            await observed(client, node, lambda snapshot: snapshot.name == "Legacy")
+            node.node.name = "Rebooted"
+            await observed(client, node, lambda snapshot: snapshot.name == "Rebooted")
         finally:
             release.set()
             await busy
@@ -879,8 +904,8 @@ async def test_queued_latency_cannot_cross_a_reboot_to_legacy_firmware(monkeypat
 async def test_latency_stops_if_local_inputs_change_between_commands():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         node = group.leader
-        node.sources.sources.add(id=1, latency_ms=500)
-        node.sources.sources.add(id=2, latency_ms=500)
+        node.add_source(1)
+        node.add_source(2)
         await connect(client, node)
         node.push_ack = False
         batch = asyncio.create_task(client.set_settings(node.node_id, NodeSettings(150)))
@@ -898,12 +923,12 @@ async def test_latency_stops_if_local_inputs_change_between_commands():
 async def test_priority_flush_codec_settings_and_wire_refusals():
     async with open_udp_group() as group, UmaClient(discover=False) as client:
         leader, follower = group.nodes
-        leader.sources.sources.add(id=3, name="Input", priority=10)
+        leader.add_source(3, name="Input", priority=10)
         group.join(follower, leader)
         await connect(client, *group.nodes)
         priority = await client.set_source_priority(leader.node_id, 3, 0)
         assert priority.sources[0].priority == 0
-        assert priority.sources[0].latency_ms is None
+        assert priority.sources[0].latency_ms == 500
         with pytest.raises(CommandRejected) as missing:
             await client.set_source_priority(leader.node_id, 77, 0)
         assert missing.value.status is AckStatus.UNKNOWN_SOURCE
@@ -923,9 +948,11 @@ async def test_priority_flush_codec_settings_and_wire_refusals():
         settings = NodeSettings(125, ChannelSelection.MONO, ClockSyncMode.BEATLOCK_FIXED)
         saved = await client.set_settings(leader.node_id, settings)
         assert saved.settings == settings
-        command = leader.commands[-1].set_settings
+        command = leader.commands[-2].set_settings
         assert command.HasField("channel_selection") and command.channel_selection == 0
-        assert command.HasField("latency_ms") and command.latency_ms == 125
+        assert leader.commands[-1].set_source_latency == pb.SetSourceLatency(
+            source=3, latency_ms=125
+        )
         assert leader.node.clock_sync_mode == pb.CLOCK_SYNC_MODE_BEATLOCK_FLOAT
         assert saved.settings.clock_sync is ClockSyncMode.BEATLOCK_FIXED
 

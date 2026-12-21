@@ -269,7 +269,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
 
     def announce(peer, change):
         mdns.record(label, _info(label, addresses=(peer.endpoint.host,), port=peer.endpoint.audio_port,
-                                 txt={b"id": f"{peer.node_id:016x}".encode(), b"v": b"3", b"cv": b"1",
+                                 txt={b"id": f"{peer.node_id:016x}".encode(), b"v": b"4", b"cv": b"1",
                                       b"ctl": str(peer.endpoint.control_port).encode()}), change)
 
     with Peer() as old, Peer() as new:
@@ -277,6 +277,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
             announce(old, ServiceStateChange.Added)
             first, old_address = await old.subscribe()
             old.accept(old_address, first.session)
+            old.state(old_address)
             await _until(lambda: client.get_node(old.node_id) is not None)
             async with client.diagnostics.subscribe(old.node_id, LOG | DEVICE) as diagnostics:
                 await grant(old, LOG | DEVICE)
@@ -287,6 +288,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
                 announce(new, ServiceStateChange.Updated)
                 moved, new_address = await new.subscribe()
                 new.accept(new_address, moved.session)
+                new.state(new_address)
                 moved = await grant(new, LOG | DEVICE)
                 push_log(old, old_address, 501)
                 push_log(new, new_address, 45)
@@ -304,6 +306,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
                 await _until(lambda: diagnostics.snapshot.grant is None)
                 assert diagnostics.snapshot.device is None and not diagnostics.snapshot.logs
                 new.accept(new_address, recovery.session, topics=CORE | DEVICE | LOG, cookie=22)
+                new.state(new_address)
                 push_part(new, new_address, 1, 0, count=2)
                 after = await next_sample(updates, DevicePart)
                 assert after.epoch > before.epoch and after.sequence == 1

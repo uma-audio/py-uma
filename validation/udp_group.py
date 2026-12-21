@@ -25,12 +25,14 @@ class FakeNode(asyncio.DatagramProtocol):
         self.group = group
         self.node_id = node_id
         self.audio_port = audio_port
-        self.audio_version = 3
         self.transport: asyncio.DatagramTransport
         self.endpoint: Endpoint
         self.node = pb.Node(
             name=f"Test {node_id:x}",
             leader_id=node_id,
+            publisher_id=node_id,
+            publisher_instance=1,
+            single_speaker=False,
             sink_channels=1,
             latency_ms=100,
             level=16384,
@@ -61,6 +63,16 @@ class FakeNode(asyncio.DatagramProtocol):
     @property
     def volume(self) -> Any:
         return pb.Volume(level=self.node.level, muted=self.node.muted)
+
+    def add_source(
+        self, source_id: int, *, latency_ms: int = 500, capabilities: int = 0, **fields: Any
+    ) -> None:
+        self.sources.sources.add(
+            id=source_id,
+            latency_ms=latency_ms,
+            capabilities=pb.CAPABILITY_PLAY | pb.CAPABILITY_PAUSE | capabilities,
+            **fields,
+        )
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = cast(asyncio.DatagramTransport, transport)
@@ -193,11 +205,13 @@ class UdpGroup:
             if member is not None and member.online:
                 member.node.role = pb.ROLE_LEADER
                 member.node.leader_id = member.node_id
+                member.node.publisher_id = member.node_id
                 member.node.subscribed = False
                 member.changed()
         node.members.clear()
         node.node.role = pb.ROLE_LEADER
         node.node.leader_id = node.node_id
+        node.node.publisher_id = node.node_id
         node.node.subscribed = False
         node.changed()
 
@@ -205,6 +219,8 @@ class UdpGroup:
         self.leave(node)
         node.node.role = pb.ROLE_FOLLOWER
         node.node.leader_id = leader.node_id
+        node.node.publisher_id = leader.node.publisher_id
+        node.node.publisher_instance = leader.node.publisher_instance
         node.node.subscribed = (
             node.accept_join and leader.online and leader.node.role == pb.ROLE_LEADER
         )
@@ -305,7 +321,6 @@ class UdpGroup:
                 if settings.HasField("channel_selection") and node.node.sink_channels != 1:
                     return pb.ACK_STATUS_NOT_SUPPORTED, b""
                 for wire, snapshot in (
-                    ("latency_ms", "latency_ms"),
                     ("channel_selection", "channel_selection"),
                     ("clock_sync", "clock_sync_preference"),
                 ):
@@ -327,7 +342,7 @@ class UdpGroup:
             addresses=[socket.inet_aton(node.endpoint.host)],
             port=node.audio_port,
             properties={
-                b"v": str(node.audio_version).encode(),
+                b"v": b"4",
                 b"cv": b"1",
                 b"id": f"{node.node_id:016x}".encode(),
                 b"ctl": str(node.endpoint.control_port).encode(),

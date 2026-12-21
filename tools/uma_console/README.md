@@ -1,7 +1,7 @@
 # Uma Console
 
 Terminal controls and diagnostic capture for Uma speakers. Requires Python 3.12
-or later and firmware with Conductor audio v3 or v4 and control v1.
+or later and firmware with Conductor audio v4 and control v1.
 
 ## Install from this checkout
 

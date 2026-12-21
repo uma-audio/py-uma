@@ -204,6 +204,7 @@ class MediaPeer(Peer):
                 state.node.CopyFrom(
                     wire.Node(
                         leader_id=self.leader_id,
+                        single_speaker=False,
                         sink_channels=2,
                         role=wire.ROLE_LEADER
                         if self.leader_id == self.node_id
@@ -665,14 +666,11 @@ async def test_music_requires_state_from_the_selected_nodes_current_watch():
             client.connect(returned.endpoint, expected_node_id=selected.node_id)
         )
         try:
-            rebound = await wait_node(
-                client,
-                selected.node_id,
-                lambda node: (
-                    node.endpoint == returned.endpoint and node.availability is Availability.ONLINE
-                ),
-            )
-            assert rebound.role is Role.FOLLOWER
+            async with asyncio.timeout(2):
+                while not returned.clients:
+                    await asyncio.sleep(0.01)
+            assert client.get_node(selected.node_id).availability is Availability.STALE
+            assert not connecting.done()
             with pytest.raises(NodeUnavailable):
                 await client.play_music(selected.node_id, URL)
             assert leader.board.executions == [("play_music", original.operation_id)]

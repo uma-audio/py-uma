@@ -1,7 +1,6 @@
 """Drive the Textual app with real keyboard and mouse events over loopback UDP."""
 
 import asyncio
-import json
 import socket
 from collections import defaultdict
 
@@ -31,7 +30,7 @@ async def fill(pilot, widget, value):
 
 
 @pytest.mark.asyncio
-async def test_pilot_discovers_connects_controls_and_releases(monkeypatch, tmp_path):
+async def test_pilot_discovers_connects_controls_and_releases():
     boards = defaultdict(MediaBoard)
 
     def application(node, payload):
@@ -45,15 +44,6 @@ async def test_pilot_discovers_connects_controls_and_releases(monkeypatch, tmp_p
         leader.node.name, follower.node.name = "Kitchen [A]", "Studio"
         manual.node.name = "Manual"
         follower.core_topics |= pb.TOPIC_MONITOR | pb.TOPIC_LOG
-        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-        app_data = tmp_path / "audio.uma.app"
-        app_data.mkdir()
-        speaker_names = json.dumps({f"{follower.node_id:016x}": "Local nickname"})
-        (app_data / "shared_preferences.json").write_text(
-            json.dumps({"conductor.speakerNames": speaker_names}),
-            encoding="utf-8",
-        )
-
         async with group.advertise() as zeroconf:
             app = UmaConsole(UmaClient(zeroconf=zeroconf))
             async with app.run_test(size=(100, 30)) as pilot:
