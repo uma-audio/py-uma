@@ -60,6 +60,7 @@ class Codec(unittest.TestCase):
                                                             clock_sync="both"),
                     "set_codec": cc.command_set_codec("opus", 192, 3, 10),
                     "set_group_input_order": cc.command_set_group_input_order(1, [(7, 2)]),
+                    "set_single_speaker": cc.command_set_single_speaker(True),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
         for name, (kind, arguments) in builders.items():
@@ -150,6 +151,10 @@ class Codec(unittest.TestCase):
         decoded = cc.decode_state(0xAB, payload)
         self.assertEqual(decoded["name"], "Desk")
         self.assertEqual(decoded["role"], "follower")
+        self.assertIsNone(decoded["single_speaker"])
+        for enabled in (False, True):
+            state.node.single_speaker = enabled
+            self.assertIs(cc.decode_state(0xAB, state.SerializeToString())["single_speaker"], enabled)
         self.assertEqual(decoded["follower"]["leader"], "10.0.0.1:4010")
         self.assertEqual(decoded["follower"]["last_reply"], "accepted")
         # A follower whose leader asked for a cookie: LeaderReply 5.

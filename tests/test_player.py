@@ -260,6 +260,68 @@ async def test_join_and_leave_converge_on_both_sides_and_repeat_without_rpc():
         assert [command.WhichOneof("kind") for command in leader.commands] == ["leave"]
 
 
+async def test_single_speaker_is_optional_and_protects_the_existing_group():
+    async with open_udp_group(count=4) as group, UmaClient(discover=False) as client:
+        leader, left, right, other = group.nodes
+        group.join(left, leader)
+        group.join(right, leader)
+        for peer in (leader, left, right):
+            peer.node.single_speaker = False
+        current, *_, legacy = await connect(client, *group.nodes)
+        assert current.single_speaker is False and legacy.single_speaker is None
+        with pytest.raises(CommandRejected) as unsupported:
+            await client.set_single_speaker(other.node_id, True)
+        assert unsupported.value.status is AckStatus.NOT_SUPPORTED
+        with pytest.raises(CommandRejected) as follower:
+            await client.set_single_speaker(right.node_id, True)
+        assert follower.value.status is AckStatus.NOT_LEADER
+
+        def toggle(command):
+            if command.WhichOneof("kind") == "set_single_speaker":
+                for peer in (leader, left, right):
+                    peer.node.single_speaker = command.set_single_speaker.enabled
+                    peer.changed()
+                return pb.ACK_STATUS_OK
+
+        leader.command_hook = toggle
+        bonded = await client.set_single_speaker(leader.node_id, True)
+        assert bonded.single_speaker and bonded.members == current.members
+        await observed(client, left, lambda node: node.single_speaker)
+        for source, target in ((left, other), (leader, other), (other, leader)):
+            with pytest.raises(CommandRejected) as refused:
+                await client.join(source.node_id, target.node_id)
+            assert refused.value.status is AckStatus.NOT_SUPPORTED
+        assert not left.commands and not right.commands and not other.commands
+        quiet = await client.set_group_volume(left.node_id, 0)
+        assert quiet.volume == Volume(0, False)
+        assert leader.commands[-1].WhichOneof("kind") == "set_volume"
+        leader.members.clear()
+        leader.changed()
+        alone = await observed(client, leader, lambda node: node.members == ())
+        assert alone.role is Role.LEADER and alone.single_speaker
+        released = await client.set_single_speaker(leader.node_id, False)
+        assert released.single_speaker is False and released.role is Role.STANDALONE
+
+
+async def test_orphaned_single_speaker_can_leave_without_a_leader_readback():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, follower = group.nodes
+        leader.online = False
+        group.join(follower, leader)
+        follower.node.single_speaker = True
+        (waiting,) = await connect(client, follower)
+        assert waiting.role is Role.FOLLOWER and not waiting.subscribed_to_leader
+
+        def release(command):
+            assert command.WhichOneof("kind") == "leave"
+            follower.node.single_speaker = False
+
+        follower.command_hook = release
+        detached = await client.leave(follower.node_id, timeout=1)
+        assert detached.node.role is Role.STANDALONE and detached.node.single_speaker is False
+        assert detached.leader is None
+
+
 async def test_joining_another_leader_dissolves_old_group_and_preserves_unknown_ids():
     async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
         old, former_follower, new = group.nodes
