@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "py-uma"
-version = "0.1.0rc4.dev2"
+version = "0.1.0rc4.dev3"
 description = "Async LAN control for Uma speakers"
 readme = "README.md"
 license = "Apache-2.0"

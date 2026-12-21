@@ -55,4 +55,4 @@ make validate
 ## Source notices
 
 See the [Apache License 2.0](../LICENSE) for both Python packages and the
-[pinned Conductor dependency licenses](https://github.com/uma-audio/conductor/blob/00a615bebfeb5e4c055accdf2818342d1ae7842e/docs/licenses.md).
+[pinned Conductor dependency licenses](https://github.com/uma-audio/conductor/blob/00cc3a64c7a69bd022ec84e4498eca9664d7f821/docs/licenses.md).

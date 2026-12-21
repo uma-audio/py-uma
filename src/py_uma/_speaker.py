@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from math import isfinite
 from types import MappingProxyType
 from typing import Any, Unpack
@@ -30,6 +30,7 @@ from .models import (
     SpeakerResult,
     SpeakerSnapshot,
 )
+from .voice import VoiceRun, listen
 
 type _Watch = tuple[int, int]
 # The firmware registry has at most 32 entries. Bound work even for a peer sending
@@ -83,6 +84,7 @@ def _snapshot(part: DevicePart, wire: Any, catalog: SpeakerCatalog) -> SpeakerSn
         _player(wire.player),
         MappingProxyType(values),
         part.received_at,
+        wire.microphone_privacy if wire.HasField("microphone_privacy") else None,
     )
 
 
@@ -193,6 +195,24 @@ class SpeakerControl:
     async def info(self, node_id: NodeId, *, timeout: float) -> SpeakerInfo:
         return await self._info(node_id, _deadline(timeout), self._watch(node_id))
 
+    async def listen_voice(
+        self,
+        node_id: NodeId,
+        on_wake: Callable[[VoiceRun], Awaitable[None]],
+        on_connected: Callable[[], None] | None,
+    ) -> None:
+        watch = self._watch(node_id)
+        info = await self._info(node_id, _deadline(3.0), watch)
+        if not info.voice_port or self._watch(node_id) != watch:
+            raise NodeUnavailable(node_id)
+        await listen(
+            self._nodes.resolve(node_id).host,
+            info,
+            on_wake,
+            on_connected,
+            lambda: self._watch(node_id) == watch,
+        )
+
     async def _info(self, node_id: NodeId, deadline: float, watch: _Watch) -> SpeakerInfo:
         reply = await self._exchange(node_id, "speaker-info", deadline, watch=watch)
         info = reply.speaker_info
@@ -203,6 +223,7 @@ class SpeakerControl:
         if (
             not info.manufacturer
             or not info.model
+            or info.voice_port > 65535
             or any(
                 not (f.format and f.sample_rate_hz and f.channels and f.bits_per_sample)
                 for f in formats
@@ -216,6 +237,7 @@ class SpeakerControl:
             tuple(_ACTIONS[a] for a in info.player_actions if a in _ACTIONS),
             formats,
             info.catalog_revision,
+            info.voice_port,
         )
 
     async def _pages(self, info: SpeakerInfo, deadline: float, watch: _Watch) -> SpeakerCatalog:

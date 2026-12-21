@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "uma-console"
-version = "0.1.0rc4.dev2"
+version = "0.1.0rc4.dev3"
 description = "Terminal controls and capture tools for Uma speakers"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "py-uma==0.1.0rc4.dev2",
+    "py-uma==0.1.0rc4.dev3",
     "textual==8.2.8",
 ]
 

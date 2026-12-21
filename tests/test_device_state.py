@@ -75,6 +75,14 @@ def test_the_state_reads_ethernet_fields_from_the_wire():
     assert _differences(ethernet, expected) == []
 
 
+def test_microphone_privacy_preserves_unknown_and_explicit_false():
+    state = pb.DeviceState(speaker={"catalog_revision": 1})
+    assert "microphone_privacy" not in decode_state(state.SerializeToString())["speaker"]
+    for muted in (False, True):
+        state.speaker.microphone_privacy = muted
+        assert decode_state(state.SerializeToString())["speaker"]["microphone_privacy"] is muted
+
+
 def test_the_comparison_sees_a_wrong_type_a_lost_key_and_a_key_out_of_place():
     """The check above: 37 is not True or "37", a key the JSON had must be there, and a key of
     the decoded state's own fails unless it is at its default."""

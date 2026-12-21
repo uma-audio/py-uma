@@ -125,10 +125,12 @@ async def test_device_samples_follow_their_catalog_and_clear_missing_readings():
                     numbers=[{"id": 2}],
                     texts=[{"id": 5, "value": "v1"}],
                     selections=[{"id": 9}, {"id": 12}],
+                    microphone_privacy=False,
                 )
                 push_part(peer, address, 1, 4, body, count=6)
                 first = await pending
                 assert first.node_id == peer.node_id
+                assert first.microphone_privacy is False
                 assert first.player == PlayerState(SpeakerPlayback.ANNOUNCING, 0, False)
                 catalog = first.catalog
                 assert catalog.info.player_actions == (PlayerAction.PLAY,)
@@ -163,15 +165,22 @@ async def test_device_samples_follow_their_catalog_and_clear_missing_readings():
                 # An unavailable reading replaces the previous value, including after a lost part.
                 push_part(peer, address, 3, 4, sample(), count=6)
                 second = await anext(updates)
+                assert second.microphone_privacy is None
                 assert second.catalog is catalog and second.values == dict.fromkeys(first.values)
                 push_part(peer, address, 2, 4, body, count=6)
                 pending = asyncio.create_task(anext(updates))
                 push_part(
-                    peer, address, 4, 4, sample(42, numbers=[{"id": 2, "value": 21}]), count=6
+                    peer,
+                    address,
+                    4,
+                    4,
+                    sample(42, numbers=[{"id": 2, "value": 21}], microphone_privacy=True),
+                    count=6,
                 )
                 await answer(peer, "speaker_info", info(42))
                 await answer(peer, "feature_page", page(TEMPERATURE, revision=42))
                 latest = await pending
+                assert latest.microphone_privacy is True
                 assert latest.catalog.catalog_revision == 42
                 assert latest.values == {"amp_temperature": 21}
             released, _ = await peer.subscribe()
