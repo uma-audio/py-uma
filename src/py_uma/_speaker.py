@@ -30,7 +30,7 @@ from .models import (
     SpeakerResult,
     SpeakerSnapshot,
 )
-from .voice import VoiceRun, listen
+from .voice import VoiceRun, VoiceSubscription
 
 type _Watch = tuple[int, int]
 # The firmware registry has at most 32 entries. Bound work even for a peer sending
@@ -102,6 +102,7 @@ class SpeakerControl:
         self._diagnostics = diagnostics
         self._catalogs: dict[NodeId, tuple[_Watch, SpeakerCatalog]] = {}
         self._loading: dict[NodeId, asyncio.Lock] = {}
+        self._voice: dict[NodeId, VoiceSubscription] = {}
 
     def _watch(self, node_id: NodeId) -> _Watch:
         self._nodes.resolve(node_id)
@@ -203,15 +204,21 @@ class SpeakerControl:
     ) -> None:
         watch = self._watch(node_id)
         info = await self._info(node_id, _deadline(3.0), watch)
-        if not info.voice_port or self._watch(node_id) != watch:
+        if not info.voice_port or self._watch(node_id) != watch or node_id in self._voice:
             raise NodeUnavailable(node_id)
-        await listen(
-            self._nodes.resolve(node_id).host,
-            info,
-            on_wake,
-            on_connected,
-            lambda: self._watch(node_id) == watch,
+        subscription = self._voice[node_id] = VoiceSubscription(
+            info, on_wake, lambda: self._watch(node_id) == watch
         )
+        try:
+            await subscription.listen(self._nodes.resolve(node_id).host, on_connected)
+        finally:
+            del self._voice[node_id]
+
+    async def request_voice_input(self, node_id: NodeId) -> None:
+        subscription = self._voice.get(node_id)
+        if subscription is None:
+            raise NodeUnavailable(node_id)
+        await subscription.request_voice_input()
 
     async def _info(self, node_id: NodeId, deadline: float, watch: _Watch) -> SpeakerInfo:
         reply = await self._exchange(node_id, "speaker-info", deadline, watch=watch)

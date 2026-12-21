@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/7281f7081ada2adecfcbda668c686bf1b38b27d5/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/76290502a32d316b435b888e2a2155e1d2e45a07/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`. A
 conflicting version for the same speaker and control address disables that
@@ -157,6 +157,13 @@ decline. `run.stop()` stops capture while the handler prepares its reply.
 Returning releases the run. A speaker abort or disconnection cancels the handler.
 The optional `on_connected` callback runs once after the speaker confirms the
 subscription. Back off before retrying a failed connection.
+
+Once connected, call `await uma.request_voice_input(node_id)` from another
+task to wake that speaker. The same handler receives a run with an empty
+`wake_word`. The call returns when the speaker confirms the wake. A busy
+speaker or a refusal raises `CommandRejected`, and no response within two
+seconds raises `CommandUncertain`. Cancelling a pending request or timing it
+out prevents a late response from starting capture.
 
 ## Provider example
 
