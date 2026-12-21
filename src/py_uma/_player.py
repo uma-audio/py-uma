@@ -76,6 +76,15 @@ def _source_id(node: NodeSnapshot) -> int | None:
     return node.now_playing.source_id if node.now_playing is not None else None
 
 
+def _follows_stream(node: NodeSnapshot, leader: NodeSnapshot) -> bool:
+    # A follower that still considers itself the publisher executes playback locally.
+    return (
+        _follows(node, leader.node_id)
+        and _same_stream(node, leader)
+        and (node.publisher_source is None or node.publisher_source == _source_id(leader))
+    )
+
+
 def _publishes_to(publisher: NodeSnapshot, leader: NodeSnapshot) -> bool:
     return (
         publisher.node_id == leader.publisher_id
@@ -428,7 +437,7 @@ class PlayerControl:
     def _source(self, node_id: NodeId) -> tuple[NodeObservation, NodeObservation, Source]:
         node = self._require_current(node_id).snapshot
         leader = self._leader(node)
-        if node.role is Role.FOLLOWER and not _follows(node, leader.snapshot.node_id):
+        if node.role is Role.FOLLOWER and not _follows_stream(node, leader.snapshot):
             raise NodeUnavailable(node_id)
         source_id = _source_id(leader.snapshot)
         if source_id is None:
@@ -477,7 +486,7 @@ class PlayerControl:
                 if (
                     follower is None
                     or follower.watch != ack.watch
-                    or not _follows(follower.snapshot, before.node_id)
+                    or not _follows_stream(follower.snapshot, snapshot)
                 ):
                     return False
             if publisher is not leader:

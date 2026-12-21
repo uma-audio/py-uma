@@ -549,6 +549,7 @@ async def test_remote_source_uses_publisher_capabilities_and_confirms_on_leader(
     async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
         leader, publisher, other = group.nodes
         remote_source(group)
+        other.node.publisher_source = 0  # Receivers may not yet know the selected source.
         await connect(client, *group.nodes)
         source = client.get_node(publisher.node_id).sources[0]
         for member in group.nodes:
@@ -586,6 +587,63 @@ async def test_remote_source_disagreement_prevents_dispatch(mismatch):
             await client.source_action(leader.node_id, SourceAction.NEXT)
         assert failure.value.node_id == publisher.node_id
         assert not leader.commands and not publisher.commands
+
+
+@pytest.mark.parametrize("stale", ["local", "publisher_instance", "publisher_source"])
+async def test_stale_third_member_cannot_dispatch_playback(stale):
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        leader, publisher, other = group.nodes
+        remote_source(group)
+        if stale == "local":
+            # A follower that still owns its old stream would execute the skip locally.
+            other.node.publisher_id = other.node_id
+            other.node.publisher_instance = 22
+        else:
+            setattr(other.node, stale, 99)
+        await connect(client, *group.nodes)
+        assert client.active_source(other.node_id) is None
+        with pytest.raises(NodeUnavailable) as failure:
+            await client.source_action(other.node_id, SourceAction.NEXT)
+        assert failure.value.node_id == other.node_id
+        assert not other.commands and not leader.commands and not publisher.commands
+
+
+async def test_third_member_stream_change_invalidates_forwarded_skip():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        leader, _, other = group.nodes
+        remote_source(group)
+        await connect(client, *group.nodes)
+        other.command_hook = lambda _: pb.ACK_STATUS_FORWARDED
+        skip = asyncio.create_task(
+            client.source_action(other.node_id, SourceAction.NEXT, timeout=0.4)
+        )
+        await commands(other, 1)
+        other.node.publisher_instance += 1
+        other.changed()
+        await observed(client, other, lambda node: node.publisher_instance == 24)
+        leader.playing.title = "Next track"
+        leader.changed()
+        with pytest.raises(CommandUncertain) as failure:
+            await skip
+        assert failure.value.status is AckStatus.FORWARDED
+        assert len(other.commands) == 1
+
+
+async def test_publisher_executes_its_own_playback_command_locally():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, publisher = group.nodes
+        remote_source(group)
+        await connect(client, *group.nodes)
+
+        def execute(command):
+            assert command.playback.action == pb.PLAYBACK_ACTION_NEXT
+            publisher.changed()
+            return pb.ACK_STATUS_OK
+
+        publisher.command_hook = execute
+        result = await client.source_action(publisher.node_id, SourceAction.NEXT)
+        assert result.node_id == publisher.node_id
+        assert len(publisher.commands) == 1 and not leader.commands
 
 
 @pytest.mark.parametrize("handover", [False, True])
