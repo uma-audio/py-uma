@@ -242,13 +242,13 @@ class HostChecks:
             self.run(f"console-mypy-{series}", [console, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"console-mypy-{series}"], cwd=CONSOLE_PROJECT)
             self.pytest(console, f"console-pilot-cli-{series}", [CONSOLE_PROJECT / "tests"],
-                        47, config=CONSOLE_PROJECT / "pyproject.toml", fixture=fixture,
+                        58, config=CONSOLE_PROJECT / "pyproject.toml", fixture=fixture,
                         path=test_paths, console=True)
             self.pytest(console, f"installed-device-client-{series}",
                         [ROOT / "tests/test_device_control_client.py"], 15)
             self.pytest(console, f"installed-golden-cli-{series}",
                         [ROOT / "validation/test_console_bridge_state.py",
-                         ROOT / "tests/test_device_state.py"], 6, console=True)
+                         ROOT / "tests/test_device_state.py"], 7, console=True)
             self.pytest(console, f"installed-trace-parity-{series}", [
                 f"{CONSOLE_PROJECT}/tests/test_cli.py::test_trace_udp_two_speakers_deduplication_and_missing_address",
                 f"{CONSOLE_PROJECT}/tests/test_cli.py::test_trace_http_is_persistent_and_recovers_from_bad_response",

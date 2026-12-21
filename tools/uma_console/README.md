@@ -32,11 +32,36 @@ as a group leader. Use `uma-console --no-discovery` for manual-only connections.
 - **Diagnostics** opens a live feed on the selected speaker and shows its
   granted topics, resource use, clock, device parts and recent logs. Stop the
   feed to release the diagnostic topics or switch to another speaker.
+- **Voice Assistant** shows the physical microphone privacy switch, voice
+  connection status, recent wakes and a live peak meter.
 
 Media URLs must be directly reachable from the speaker. Use stereo 48 kHz
 16-bit native FLAC or PCM WAV for music and mono 48 kHz 16-bit PCM WAV for
 announcements. Use direct HTTP(S) URLs up to 1200 ASCII bytes without credentials,
 fragments or redirects.
+
+## Voice Assistant
+
+Select an online speaker and open **Voice Assistant**. Only one voice client can
+connect, so disconnect Home Assistant or any other listener first. Use a trusted
+LAN because microphone audio travels unencrypted. **Start listening** is available
+when the speaker advertises voice and reports microphone privacy off.
+
+Each wake starts up to ten seconds of audio, including buffered speech from the
+wake block. **Accept delay** defaults to 0 ms. Set it before starting, for example
+to 2000 ms, to hear the speech buffered in ESP32 PSRAM in a recording. The input
+accepts 0–4999 ms. Allow for network latency within the speaker's five-second
+acceptance window.
+
+Recording is off by default. Check **Record WAVs in current directory** before
+starting to save a separate 16 kHz mono 16-bit PCM WAV for each wake that
+delivers audio. The history shows the filename and duration when the session
+ends. Stopping early saves only the audio already received.
+
+**Stop**, changing speakers, leaving the tab or quitting releases the voice
+connection. The console also disconnects if privacy turns on, its reading is
+unknown or the speaker feed is lost. Recording resets when disconnected.
+Start listening again explicitly to resume.
 
 ## Script commands
 

@@ -33,6 +33,8 @@ from textual.widgets import (
 )
 from textual.worker import Worker, WorkerCancelled
 
+from .voice import VoicePanel
+
 DIAGNOSTIC_TOPICS = tuple(DiagnosticTopic)
 
 
@@ -50,6 +52,9 @@ class UmaConsole(App[None]):
     .row Button { width: auto; min-width: 8; margin-right: 1; }
     .row Input { width: 1fr; }
     Input, Select, .row { margin-bottom: 1; }
+    #voice-tab .row, #voice-delay { margin-bottom: 0; }
+    #voice-tab Label { margin-top: 1; }
+    #voice-status, #voice-level { margin-bottom: 1; }
     #feedback { height: auto; min-height: 1; max-height: 3; padding: 0 1; }
     """
 
@@ -109,6 +114,7 @@ class UmaConsole(App[None]):
                         yield Button("Inspect speaker", id="start-diagnostics")
                         yield Button("Stop feed", id="stop-diagnostics")
                     yield Static("Select a speaker to inspect.", id="diagnostics", markup=False)
+                yield VoicePanel(self.client)
         yield Static("", id="feedback", markup=False)
         yield Footer()
 
@@ -205,6 +211,7 @@ class UmaConsole(App[None]):
                 lines.append(f"{node.now_playing.state.value.title()}{title}")
             details = "\n".join(lines)
         self.query_one("#speaker-state", Static).update(details)
+        self._show_voice()
         options = {
             candidate.node_id: (
                 f"{candidate.name} · {candidate.node_id:016x}"
@@ -223,6 +230,16 @@ class UmaConsole(App[None]):
             select.set_options((Text(label), node_id) for node_id, label in options.items())
             if value in options:
                 select.value = value
+
+    def on_tabbed_content_tab_activated(self) -> None:
+        self._show_voice()
+
+    def _show_voice(self) -> None:
+        panel = self.query_one(VoicePanel)
+        node = self._node_view.get(self._selected_id) if self._selected_id is not None else None
+        if self.query_one(TabbedContent).active_pane is not panel:
+            node = None
+        panel.select(node.node_id if node and node.availability is Availability.ONLINE else None)
 
     def _node_label(self, node_id: NodeId) -> str:
         node = self._node_view.get(node_id)
