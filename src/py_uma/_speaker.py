@@ -23,6 +23,7 @@ from .models import (
     NodeId,
     PlayerAction,
     PlayerState,
+    Quantity,
     SpeakerCatalog,
     SpeakerInfo,
     SpeakerPlayback,
@@ -36,6 +37,7 @@ type _Watch = tuple[int, int]
 _MAX_PAGES = 32
 _ACTIONS = {pb.PlayerCommand.Action.Value(action.name): action for action in PlayerAction}
 _KINDS = {pb.Feature.Kind.Value(kind.name): kind for kind in FeatureKind}
+_QUANTITIES = {pb.Feature.Quantity.Value(quantity.name): quantity for quantity in Quantity}
 _PLAYBACK = {pb.PlayerState.Playback.Value(state.name): state for state in SpeakerPlayback}
 
 
@@ -255,6 +257,7 @@ class SpeakerControl:
                     item.measurement,
                     item.diagnostic,
                     choices,
+                    _QUANTITIES.get(item.quantity),
                 )
             if not page.next_cursor:
                 return SpeakerCatalog(info, MappingProxyType(features))

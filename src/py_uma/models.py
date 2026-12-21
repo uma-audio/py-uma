@@ -256,6 +256,15 @@ class FeatureKind(StrEnum):
     SELECT = "select"
 
 
+class Quantity(StrEnum):
+    TEMPERATURE = "temperature"
+    HUMIDITY = "humidity"
+    ILLUMINANCE = "illuminance"
+    VOLTAGE = "voltage"
+    CURRENT = "current"
+    DURATION = "duration"
+
+
 @dataclass(frozen=True, slots=True)
 class MediaFormat:
     format: str
@@ -287,6 +296,7 @@ class Feature:
     measurement: bool
     diagnostic: bool
     choices: tuple[str, ...]
+    quantity: Quantity | None
 
 
 @dataclass(frozen=True, slots=True)

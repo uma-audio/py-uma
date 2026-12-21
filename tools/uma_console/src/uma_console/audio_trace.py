@@ -134,7 +134,7 @@ def main(argv=None):
                         pool.submit(poll, a, args.interval_ms / 1000, stop, capture)
                         for a in addresses
                     ]
-                # Give feedback even on an open-ended UDP capture of unreachable or older firmware.
+                # Warn about silent speakers even during an open-ended capture.
                 started = time.monotonic()
                 end = started + args.duration if args.duration else math.inf
                 warned = False
