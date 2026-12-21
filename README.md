@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/fe9181aed295e1815a168afba1ecba6a130c1cb4/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/4c15633f640b0796c77ecd461ecf4ee196e47687/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v3 and control v1 (`v=3`, `cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`.
 For a manual connection, pass an `Endpoint` with the speaker's IPv4 address
@@ -79,6 +79,10 @@ feed or a timeout without a fresh sample raises `NodeUnavailable`. Identify a
 feature by node ID and key. An absent key means unsupported hardware, while
 `None` means an advertised feature has no current reading. Zero, `False` and
 the first choice are real values.
+
+`feature.quantity` describes what a numeric sensor reports, such as
+`Quantity.TEMPERATURE`. It is independent of the `measurement` flag. Sensors
+with unspecified or unrecognized quantities have `feature.quantity` set to `None`.
 
 `set_feature` accepts a selector token or zero-based index. It can fetch the
 catalog if omitted. A write returns `SpeakerResult.ACCEPTED` once queued.

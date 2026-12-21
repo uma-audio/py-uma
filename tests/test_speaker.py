@@ -16,6 +16,7 @@ from py_uma import (
     NodeUnavailable,
     PlayerAction,
     PlayerState,
+    Quantity,
     SpeakerPlayback,
     SpeakerResult,
     conductor,
@@ -38,6 +39,7 @@ TEMPERATURE = pb.Feature(
     decimals=1,
     measurement=True,
     diagnostic=True,
+    quantity="TEMPERATURE",
 )
 FIRMWARE = pb.Feature(id=5, key="main_firmware_revision", kind="TEXT")
 HEATER = pb.Feature(id=9, key="panel_heater", kind="SELECT", choices=["off", "low"])
@@ -134,6 +136,7 @@ async def test_device_samples_follow_their_catalog_and_clear_missing_readings():
                 assert catalog.catalog_revision == REVISION
                 temp = catalog.features["amp_temperature"]
                 assert temp.kind == FeatureKind.NUMBER and temp.unit == "°C"
+                assert temp.quantity is Quantity.TEMPERATURE
                 assert temp.measurement and temp.diagnostic and temp.decimals == 1
                 assert catalog.features["panel_heater"].choices == ("off", "low")
                 assert first.values == {
@@ -173,6 +176,25 @@ async def test_device_samples_follow_their_catalog_and_clear_missing_readings():
                 assert latest.values == {"amp_temperature": 21}
             released, _ = await peer.subscribe()
             assert released.session == session
+
+
+@pytest.mark.asyncio
+async def test_catalog_uses_advertised_quantities_and_keeps_unclassified_sensors():
+    cycle = pb.Feature(id=3, key="cycle", kind="NUMBER", unit="s", quantity="DURATION")
+    probe = pb.Feature(id=4, key="probe", kind="NUMBER", measurement=True, quantity=99)
+    count = pb.Feature(id=6, key="count", kind="NUMBER", quantity="QUANTITY_UNSPECIFIED")
+    with Peer() as peer:
+        async with connected(peer) as (client, _, _):
+            loading = asyncio.create_task(client.speaker_catalog(peer.node_id))
+            await answer(peer, "speaker_info", info())
+            await answer(peer, "feature_page", page(cycle, probe, cursor=2))
+            await answer(peer, "feature_page", page(count))
+            features = (await loading).features
+            assert features["count"].quantity is None
+            assert features["cycle"].quantity is Quantity.DURATION
+            assert not features["cycle"].measurement
+            assert features["probe"].quantity is None
+            assert features["probe"].measurement
 
 
 @pytest.mark.asyncio
