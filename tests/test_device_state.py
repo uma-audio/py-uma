@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: LicenseRef-Proprietary
+# SPDX-FileCopyrightText: 2026 x-tech UG (haftungsbeschränkt)
+# SPDX-License-Identifier: Apache-2.0
 
 """Check how the bench decodes the bridge.DeviceState from GET /api/system/state.
 
 Adapted from tools/hil/tests/test_state_decode.py at firmware 3d26eaeaecad7ae9a33a1241ec08d3eff3357b45.
-See src/py_uma/_generated/FIRMWARE-LICENSE.
 """
 import json
 from pathlib import Path

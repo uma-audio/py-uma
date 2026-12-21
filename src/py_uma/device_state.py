@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: LicenseRef-Proprietary
+# SPDX-FileCopyrightText: 2026 x-tech UG (haftungsbeschränkt)
+# SPDX-License-Identifier: Apache-2.0
 
 """Bridge DeviceState access for operator tools and hardware-in-the-loop callers.
 
 The state-to-dict conversion is adapted from firmware tools/hil/hil/__init__.py
 at 3d26eaeaecad7ae9a33a1241ec08d3eff3357b45.
-See _generated/FIRMWARE-LICENSE for the firmware notice.
 """
 
 from collections.abc import Mapping

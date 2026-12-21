@@ -1,9 +1,10 @@
-# SPDX-License-Identifier: LicenseRef-Proprietary
+# SPDX-FileCopyrightText: 2026 x-tech UG (haftungsbeschränkt)
+# SPDX-License-Identifier: Apache-2.0
 
 """Typed diagnostic feeds for the async Uma client.
 
 The timestamped log filtering follows firmware tools/hil/hil/logfeed.py at
-3d26eaeaecad7ae9a33a1241ec08d3eff3357b45. See _generated/FIRMWARE-LICENSE.
+3d26eaeaecad7ae9a33a1241ec08d3eff3357b45.
 """
 
 from collections.abc import AsyncIterator, Mapping

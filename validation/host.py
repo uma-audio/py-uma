@@ -271,6 +271,9 @@ def inspect_console_archive(wheel: Path, sdist: Path) -> None:
             "console wheel contains an unexpected package or file")
     expected_dependencies = {f"py-uma=={SOURCE_VERSION}", "textual==8.2.8"}
     require(metadata["Name"] == "uma-console" and metadata["Version"] == SOURCE_VERSION
+            and metadata["License-Expression"] == "Apache-2.0"
+            and metadata.get_all("License-File") == ["LICENSE"]
+            and f"{SOURCE_CONSOLE}.dist-info/licenses/LICENSE" in names
             and metadata["Requires-Python"] == ">=3.12"
             and set(metadata.get_all("Requires-Dist", [])) == expected_dependencies,
             "unexpected console metadata")
@@ -283,7 +286,7 @@ def inspect_console_archive(wheel: Path, sdist: Path) -> None:
     with tarfile.open(sdist) as archive:
         files = {member.name.removeprefix(f"{SOURCE_CONSOLE}/")
                  for member in archive.getmembers() if member.isfile()}
-    require({"README.md", "pyproject.toml", "FIRMWARE-LICENSE", "PKG-INFO",
+    require({"README.md", "pyproject.toml", "LICENSE", "PKG-INFO",
              "requirements-dev.txt", "tests/test_app.py", "tests/test_cli.py"} <= files
             and all(name.startswith(("src/uma_console/", "tests/"))
                     or "/" not in name for name in files), "unexpected console sdist layout")

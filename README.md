@@ -227,3 +227,10 @@ synchronous Conductor control, `py_uma.device_state` to decode bridge state,
 and `py_uma.device_control` for operator commands.
 Canonical protocol schemas and the native interoperability fixture live in the
 source repositories recorded in `py_uma/_generated/source-pins.toml`.
+
+## License
+
+Copyright 2026 x-tech UG (haftungsbeschränkt).
+
+The Python library, generated protocol bindings, and operator console in this
+repository are licensed under the [Apache License 2.0](LICENSE).

@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: LicenseRef-Proprietary
+# SPDX-FileCopyrightText: 2026 x-tech UG (haftungsbeschränkt)
+# SPDX-License-Identifier: Apache-2.0
 
 """Record audio buffer and timing samples from one or more speakers as JSON Lines.
 

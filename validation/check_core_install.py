@@ -26,12 +26,13 @@ def check_contents(wheel: Path, sdist: Path) -> None:
     sdist_files = [member.name.partition("/")[2] for member in sdist_members if member.isfile()]
     assert all(name.startswith("py_uma/") or ".dist-info/" in name for name in wheel_names)
     assert all(
-        name in {".gitignore", "README.md", "pyproject.toml", "PKG-INFO"}
+        name in {".gitignore", "LICENSE", "README.md", "pyproject.toml", "PKG-INFO"}
         or name.startswith("src/py_uma/")
         for name in sdist_files
     )
+    assert "LICENSE" in sdist_files
+    assert any(name.endswith(".dist-info/licenses/LICENSE") for name in wheel_names)
     for required in ("py.typed", "_speaker.py", "_generated/source-pins.toml",
-                     "_generated/FIRMWARE-LICENSE",
                      *(f"{name}.py" for name in PRODUCTION_MODULES)):
         assert f"py_uma/{required}" in wheel_names
         assert f"src/py_uma/{required}" in sdist_files
@@ -68,6 +69,8 @@ def main() -> None:
         project = tomllib.load(source)["project"]
     distribution = importlib.metadata.distribution("py-uma")
     assert distribution.version == project["version"]
+    assert distribution.metadata["License-Expression"] == "Apache-2.0"
+    assert distribution.metadata.get_all("License-File") == ["LICENSE"]
     assert set(distribution.requires or ()) == {
         "protobuf<8,>=6.33.5",
         "zeroconf<1,>=0.151.5",

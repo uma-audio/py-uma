@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: LicenseRef-Proprietary
+# SPDX-FileCopyrightText: 2026 x-tech UG (haftungsbeschränkt)
+# SPDX-License-Identifier: Apache-2.0
 
 """Prints the state of the bridge at ADDRESS (HIL_BRIDGE by default) as JSON. A Debug build's
 GET /api/system/state answers a serialized bridge.DeviceState, which this decodes as the bench

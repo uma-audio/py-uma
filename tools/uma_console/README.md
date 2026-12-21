@@ -122,4 +122,4 @@ Conductor `21239c86647ca47f5045d73ca5b1f9b8e8b0d7e7` and these paths at firmware
 - `tools/hil/audio_trace.py` and `tools/hil/hil/audio_http.py`
 - `tools/hil/bridge_state.py`
 
-The firmware notice is included in [FIRMWARE-LICENSE](FIRMWARE-LICENSE).
+The console is licensed under the [Apache License 2.0](LICENSE).

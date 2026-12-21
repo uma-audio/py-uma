@@ -54,6 +54,5 @@ make validate
 
 ## Source notices
 
-See the firmware notices for the [library](../src/py_uma/_generated/FIRMWARE-LICENSE)
-and [console](../tools/uma_console/FIRMWARE-LICENSE) and the
+See the [Apache License 2.0](../LICENSE) for both Python packages and the
 [pinned Conductor dependency licenses](https://github.com/uma-audio/conductor/blob/548fb7cfef88dc4c1d2582bfaa53c10261966e91/docs/licenses.md).
