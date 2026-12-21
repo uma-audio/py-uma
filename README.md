@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/4c15633f640b0796c77ecd461ecf4ee196e47687/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/ad1d2ceb39b82fe4a1d4eb396778904721c59458/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v3 and control v1 (`v=3`, `cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`.
 For a manual connection, pass an `Endpoint` with the speaker's IPv4 address
@@ -168,6 +168,18 @@ async def play_rooms(leader_id, follower_id, track_url, clip_url, *, zeroconf=No
                     return status
                 await asyncio.sleep(0.1)
 ```
+
+## Single-speaker groups
+
+On supported firmware, call `await uma.set_single_speaker(leader_id, True)`
+on an existing group. Use `set_volume` on its leader for the shared level
+and mute. `NodeSnapshot.single_speaker` is true on all bonded speakers, false
+when the mode is off and `None` on older firmware. The leader keeps its role
+even when all followers are offline.
+
+Pass `False` to return to ordinary grouping before changing membership.
+To dissolve the group, call `await uma.leave(leader_id)`. A follower that
+cannot reconnect can be released with `await uma.leave(follower_id)`.
 
 ## Network media
 
