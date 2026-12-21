@@ -63,7 +63,7 @@ class Peer:
     def state(self, address, *, sequence=1, revision=1, name="speaker", topics=STATE_TOPICS, sender=None):
         state = pb.State(sequence=sequence, revision=revision)
         if topics & conductor.TOPICS["node"]:
-            state.node.CopyFrom(pb.Node(name=name, leader_id=self.node_id, sink_channels=2))
+            state.node.CopyFrom(pb.Node(name=name, leader_id=self.node_id, sink_channels=2, single_speaker=False))
         if topics & conductor.TOPICS["now_playing"]:
             state.now_playing.CopyFrom(pb.NowPlaying(duration_ms=0))
         if topics & conductor.TOPICS["group"]:
@@ -100,13 +100,16 @@ class Updates:
                     return candidate
 
 
-async def watch(transport, updates, peer):
+async def watch(transport, updates, peer, *, initial_state=True):
     generation = transport.watch(peer.endpoint, expected_node_id=peer.node_id)
     subscribe, address = await peer.subscribe()
     peer.accept(address, subscribe.session)
     grant = await updates.next(GrantUpdate, lambda update: update.generation == generation)
     assert (grant.status, grant.topics, grant.node_id) == ("accepted", STATE_TOPICS, peer.node_id)
     assert grant.session == subscribe.session
+    if initial_state:
+        peer.state(address)
+        await updates.next(StateUpdate, lambda update: update.generation == generation)
     return generation, subscribe, address
 
 
@@ -129,8 +132,10 @@ def test_control_codec_enforces_header_bounds_and_proto_presence():
     assert conductor.decode_subscribe_reply(pb.SubscribeReply(session=3).SerializeToString()) is None
     assert conductor.decode_subscribe_reply(pb.SubscribeReply(cookie=3).SerializeToString()) is None
     assert conductor.decode_device(pb.Device(parts=9, schema="app.Device").SerializeToString()) is None
-    assert conductor.decode_state(NODE_ID, pb.State(node=pb.Node(name="é" * 16)).SerializeToString()) is None
-    assert conductor.decode_state(NODE_ID, pb.State(sources=pb.Sources(sources=[pb.Source()] * 9)).SerializeToString()) is None
+    oversized_node = pb.State(node=pb.Node(name="é" * 16, single_speaker=False))
+    assert conductor.decode_state(NODE_ID, oversized_node.SerializeToString()) is None
+    sources = [pb.Source(id=i, latency_ms=500, capabilities=3) for i in range(1, 10)]
+    assert conductor.decode_state(NODE_ID, pb.State(sources=pb.Sources(sources=sources)).SerializeToString()) is None
     oversized = pb.State(group=pb.Group(followers=[pb.GroupMember()] * 11)).SerializeToString()
     assert conductor.decode_state(NODE_ID, oversized) is None
     assert conductor.decode_artwork_chunk(pb.ArtworkChunk(data=bytes(1025)).SerializeToString()) is None
@@ -199,7 +204,7 @@ async def test_wrap_reordering_and_reboot_reset_state_epoch():
     async with AsyncTransport.open(CLIENT_ID) as transport:
         with Peer() as peer:
             updates = Updates(transport)
-            _, subscribed, address = await watch(transport, updates, peer)
+            _, subscribed, address = await watch(transport, updates, peer, initial_state=False)
             peer.state(address, sequence=0xFFFFFFFF, revision=0xFFFFFFFF, name="before wrap")
             before = await updates.next(StateUpdate)
             peer.state(address, sequence=0, revision=0, name="wrapped")
@@ -277,6 +282,10 @@ async def test_lost_ack_across_reboot_is_uncertain_and_is_never_replayed():
             await updates.next(GrantUpdate, lambda event: event.status == "accepted")
             with pytest.raises(TimeoutError):
                 await peer.receive(conductor.COMMAND, timeout=0.2)
+            with pytest.raises(NodeUnavailable):
+                await command(transport, peer)
+            peer.state(address)
+            await updates.next(StateUpdate)
             stale_call = command(transport, peer)
             rpc, _, _ = await peer.command()
             assert rpc.request_id != executed.request_id
@@ -420,6 +429,7 @@ async def test_rebind_interrupts_old_dispatch_and_drops_queued_and_old_updates()
                 await first
             with pytest.raises(NodeUnavailable):
                 await old_queued
+            updates.history.clear()
             original.accept(old_address, subscribe.session)
             original.state(old_address)
             replacement_call = command(transport, replacement)
@@ -535,6 +545,8 @@ async def test_watch_bound_command_cannot_dispatch_after_peer_epoch_changes():
                     GrantUpdate, lambda update: update.status == "accepted" and update.epoch > original.epoch,
                 )
                 assert updated.generation == generation
+                peer.state(address)
+                await updates.next(StateUpdate)
             finally:
                 release.set()
                 await busy

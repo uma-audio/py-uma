@@ -113,6 +113,7 @@ class Source:
     priority: int
     active: bool
     capabilities: SourceCapability
+    latency_ms: int
 
 
 @dataclass(frozen=True, slots=True)

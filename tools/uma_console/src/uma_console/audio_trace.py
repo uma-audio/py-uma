@@ -68,11 +68,7 @@ def read_audio(connection):
     body = response.read()
     if response.status != 200:
         raise ValueError(f"HTTP {response.status}")
-    try:
-        state = parse_device_state(body)
-    except ValueError as exc:
-        # The original recorder printed the underlying protobuf decode error.
-        raise ValueError(str(exc.__cause__ or exc)) from exc
+    state = parse_device_state(body)
     if not state.HasField("audio_trace"):
         raise ValueError("firmware returned no audio_trace")
     return state

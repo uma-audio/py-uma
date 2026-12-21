@@ -15,7 +15,7 @@ from py_uma._runtime import ClientConfig
 from validation.network_isolation import require_isolated_network
 
 _SERVICE_TYPE = "_conductor._udp.local."
-_CTL = {b"id": b"00000000000000a1", b"cv": b"1", b"ctl": b"4055", b"v": b"3"}
+_CTL = {b"id": b"00000000000000a1", b"cv": b"1", b"ctl": b"4055", b"v": b"4"}
 _NODE = 0xA1
 _IP = "192.0.2.2"
 
@@ -69,6 +69,11 @@ class Transport:
     def grant(self, endpoint, node_id=_NODE, *, epoch=1, status="accepted", topics=15):
         _, generation, _ = self.watches[(endpoint.host, endpoint.control_port)]
         self.send(Update("grant", endpoint, generation, node_id, epoch, status, topics))
+        return generation
+
+    def ready(self, endpoint, node_id=_NODE, *, epoch=1):
+        generation = self.grant(endpoint, node_id, epoch=epoch)
+        self.state(endpoint, node_id, epoch=epoch)
         return generation
 
     def state(self, endpoint, node_id=_NODE, *, epoch=1, name=None):
@@ -165,7 +170,7 @@ async def test_cached_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
         transport.grant(endpoint, status="cookie_required")
         transport.liveness(endpoint, Availability.ONLINE)
         assert nodes.snapshots() == ()
-        transport.grant(endpoint)
+        transport.ready(endpoint)
         assert nodes.resolve(_NODE) == endpoint
         assert nodes.lookup(_NODE).name == "Sound Room"
         assert nodes.lookup(_NODE).availability is Availability.ONLINE
@@ -180,10 +185,14 @@ async def test_cached_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
         {b"v": None},
         {b"v": b""},
         {b"v": b"2"},
-        {b"v": b"03"},
+        {b"v": b"3"},
+        {b"V": b"3"},
+        {b"v": b"04"},
         {b"v": b"9"},
         {b"cv": None},
+        {b"cv": b"0"},
         {b"cv": b"2"},
+        {b"CV": b"2"},
         {b"cv": b"01"},
         {b"cv": b"1\x00"},
         {b"ctl": None},
@@ -219,7 +228,9 @@ async def test_invalid_control_advertisement_is_not_watched(mdns, patch):
     ],
 )
 @pytest.mark.asyncio
-async def test_current_advertisement_audio_port_and_uppercase_keys(mdns, port, text, expected_audio):
+async def test_current_advertisement_audio_port_and_uppercase_keys(
+    mdns, port, text, expected_audio
+):
     transport, nodes = Transport(), NodeDirectory()
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Audio", _info("Audio", port=port, txt=text))
@@ -234,7 +245,7 @@ async def test_dns_rename_deduplicates_and_goodbye_keeps_verified_udp(mdns):
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Original", _info("Original"))
         await _until(lambda: bool(transport.watches))
-        generation = transport.grant(endpoint)
+        generation = transport.ready(endpoint)
         mdns.record("Renamed", _info("Renamed"))
         await _until(lambda: nodes.lookup(_NODE).name == "Renamed")
         mdns.signal("Original", ServiceStateChange.Removed)
@@ -262,7 +273,7 @@ async def test_dns_rebind_waits_for_verification_and_rejects_old_watch(mdns):
     ) as registry:
         mdns.record("Speaker", _info("Speaker"))
         await _until(lambda: bool(transport.watches))
-        old_generation = transport.grant(old)
+        old_generation = transport.ready(old)
 
         mdns.record(
             "Speaker",
@@ -273,7 +284,7 @@ async def test_dns_rebind_waits_for_verification_and_rejects_old_watch(mdns):
         )
         await _until(lambda: len(transport.watches) == 2)
         assert nodes.resolve(_NODE) == old
-        new_generation = transport.grant(new)
+        new_generation = transport.ready(new)
         assert nodes.resolve(_NODE) == new
         assert transport.removed == [old_generation]
         wrong = Update("state", old, old_generation, _NODE, name="Stale")
@@ -294,8 +305,8 @@ async def test_dns_multiple_ipv4_and_duplicate_instances_fail_over(mdns):
         mdns.record("Multi", _info("Multi", addresses=(first.host, second.host)))
         mdns.record("Duplicate", _info("Duplicate", addresses=(second.host,)))
         await _until(lambda: len(transport.watches) == 2 and not registry._lookups)
-        transport.grant(first)
-        second_generation = transport.grant(second)
+        transport.ready(first)
+        second_generation = transport.ready(second)
         assert nodes.resolve(_NODE) == first
         assert len(nodes.snapshots()) == 1
         assert not registry.accepts(Update("state", second, second_generation, _NODE))
@@ -314,7 +325,7 @@ async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Speaker", _info("Speaker"))
         await _until(lambda: bool(transport.watches))
-        generation = transport.grant(endpoint)
+        generation = transport.ready(endpoint)
         if goodbye:
             mdns.signal("Speaker", ServiceStateChange.Removed)
             await asyncio.sleep(0)
@@ -333,8 +344,9 @@ async def test_dns_wrong_version_withdraws_discovery_control_route(mdns, goodbye
 
 
 @pytest.mark.parametrize("other_source", ["manual", "dns"])
+@pytest.mark.parametrize("patch", [{b"v": b"3"}, {b"cv": b"2"}])
 @pytest.mark.asyncio
-async def test_dns_wrong_version_preserves_independent_endpoint_source(mdns, other_source):
+async def test_dns_wrong_version_blocks_alias_until_corrected(mdns, other_source, patch):
     transport, nodes = Transport(), NodeDirectory()
     endpoint = Endpoint(_IP, 4055, 4070)
     async with discovery.open_discovery(
@@ -342,18 +354,44 @@ async def test_dns_wrong_version_preserves_independent_endpoint_source(mdns, oth
     ) as registry:
         mdns.record("Speaker", _info("Speaker"))
         await _until(lambda: bool(transport.watches))
-        transport.grant(endpoint, topics=0)
+        generation = transport.grant(endpoint, topics=0)
         if other_source == "manual":
             await registry.connect(endpoint, expected_node_id=_NODE, timeout=1)
         else:
             mdns.record("Alias", _info("Alias"))
             await _until(lambda: nodes.lookup(_NODE).name == "Alias")
-        mdns.record(
-            "Speaker", _info("Speaker", txt={**_CTL, b"cv": b"2"}), ServiceStateChange.Updated
-        )
-        await _until(lambda: registry._services["speaker." + _SERVICE_TYPE] == ())
+        mdns.record("Speaker", _info("Speaker", txt={**_CTL, **patch}), ServiceStateChange.Updated)
+        await _until(lambda: not transport.watches)
+        assert transport.removed == [generation]
+        with pytest.raises(NodeUnavailable):
+            nodes.resolve(_NODE)
+        assert nodes.lookup(_NODE).availability is Availability.STALE
+        with pytest.raises(TimeoutError):
+            await registry.connect(endpoint, expected_node_id=None, timeout=0.05)
+        assert not transport.watches
+        mdns.record("Speaker", _info("Speaker"), ServiceStateChange.Updated)
+        await _until(lambda: bool(transport.watches))
+        assert transport.ready(endpoint) != generation
         assert nodes.resolve(_NODE) == endpoint
         assert nodes.lookup(_NODE).availability is Availability.ONLINE
+
+
+@pytest.mark.asyncio
+async def test_conflicting_version_from_other_identity_cannot_withdraw_valid_service(mdns):
+    transport, nodes = Transport(), NodeDirectory()
+    endpoint = Endpoint(_IP, 4055, 4070)
+    async with discovery.open_discovery(
+        _config(browse=True, zeroconf=mdns), nodes, transport
+    ) as registry:
+        mdns.record("Speaker", _info("Speaker"))
+        await _until(lambda: bool(transport.watches))
+        transport.ready(endpoint)
+        wrong = {**_CTL, b"id": b"00000000000000b2", b"v": b"3"}
+        mdns.record("Other", _info("Other", txt=wrong))
+        await _until(
+            lambda: "other." + _SERVICE_TYPE in registry._services and not registry._lookups
+        )
+        assert nodes.resolve(_NODE) == endpoint
         assert transport.removed == []
 
 
@@ -391,7 +429,7 @@ async def test_dns_pending_generation_and_removed_resolver_cannot_bind(mdns):
         assert transport.installed == [(endpoint, 1, _NODE, 15), (endpoint, 2, _NODE, 15)]
         transport.send(Update("grant", endpoint, 1, _NODE, status="accepted", topics=15))
         assert nodes.snapshots() == ()
-        transport.grant(endpoint)
+        transport.ready(endpoint)
         assert nodes.resolve(_NODE) == endpoint
 
 
@@ -471,9 +509,7 @@ async def test_manual_connect_timeout_retires_provisional_route():
         with pytest.raises(TimeoutError):
             await connect
         assert transport.watches == {}
-        assert nodes.lookup(_NODE).availability is Availability.STALE
-        with pytest.raises(NodeUnavailable):
-            nodes.resolve(_NODE)
+        assert nodes.lookup(_NODE) is None
 
 
 @pytest.mark.asyncio
@@ -509,14 +545,17 @@ async def test_manual_reacceptance_requires_fresh_state_and_can_replace_sender()
         _config(endpoints=(endpoint,)), nodes, transport
     ) as registry:
         await _until(lambda: bool(transport.watches))
-        generation = transport.grant(endpoint)
-        transport.state(endpoint)
+        generation = transport.ready(endpoint)
         assert nodes.lookup(_NODE).availability is Availability.ONLINE
         transport.grant(endpoint, epoch=2, status="cookie_required")
         transport.liveness(endpoint, Availability.ONLINE, epoch=2)
         assert nodes.lookup(_NODE).availability is Availability.STALE
         pending = asyncio.create_task(registry.connect(endpoint, expected_node_id=None, timeout=1))
         transport.grant(endpoint, epoch=2)
+        assert nodes.lookup(_NODE).availability is Availability.STALE
+        with pytest.raises(NodeUnavailable):
+            nodes.resolve(_NODE)
+        assert registry.current_watch(_NODE) is None
         transport.send(Update("state", endpoint, generation, _NODE, epoch=1))
         await asyncio.sleep(0)
         assert not pending.done()
@@ -530,7 +569,7 @@ async def test_manual_reacceptance_requires_fresh_state_and_can_replace_sender()
         )
         with pytest.raises(NodeUnavailable):
             nodes.resolve(_NODE)
-        assert transport.grant(endpoint, node_id=0xB2, epoch=3) == generation
+        assert transport.ready(endpoint, node_id=0xB2, epoch=3) == generation
         assert nodes.resolve(0xB2) == endpoint
         assert nodes.lookup(_NODE).availability is Availability.OFFLINE
 
@@ -619,7 +658,7 @@ async def test_application_owned_zeroconf_keeps_other_browser(host_kind):
             await _until(lambda: socket_key in transport.watches)
             watched, _, expected = transport.watches[socket_key]
             assert (watched, expected) == (endpoint, _NODE)
-            transport.grant(endpoint)
+            transport.ready(endpoint)
             await (await peer.async_unregister_service(announced))
             await _until(lambda: announced.name.lower() not in registry._services)
             assert nodes.resolve(_NODE) == endpoint

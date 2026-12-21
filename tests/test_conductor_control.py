@@ -31,7 +31,7 @@ def node(**fields) -> pb.Node:
     defaults = dict(name="Desk", role=pb.ROLE_FOLLOWER, sink_channels=1, channel_selection=pb.CHANNEL_SELECTION_RIGHT,
                     clock_state=pb.CLOCK_STATE_LOCKED, subscribed=True, last_reply=pb.LEADER_REPLY_ACCEPTED,
                     level=65535, latency_ms=500, leader_id=0xAA, leader=pb.Endpoint(address=0x0A000001, port=4010),
-                    leader_instance=9,
+                    leader_instance=9, single_speaker=False,
                     codec=pb.CodecSettings(codec=pb.CODEC_OPUS, opus_bitrate_kbps=192, opus_complexity=7,
                                            opus_loss_percent=15),
                     stream_codec=pb.CODEC_OPUS)
@@ -51,18 +51,35 @@ class Codec(unittest.TestCase):
         self.assertIsNone(cc.decode_header(datagram[:4] + b"\x02" + datagram[5:]))  # version 2
         self.assertIsNone(cc.decode_header(datagram[:6] + b"\x01" + datagram[7:]))  # a reserved flag
 
+    def test_header_version_and_packet_type_must_match_the_channel(self):
+        for packet_type in range(256):
+            control = 0x30 <= packet_type <= 0x3C
+            audio = 1 <= packet_type <= 3 or 0x10 <= packet_type <= 0x1E or packet_type in (0x20, 0x21)
+            for version in (0, 1, 2, 3, 4, 5):
+                datagram = cc.HEADER.pack(b"CNDR", version, packet_type, 0, 0, 7) + b"payload"
+                decoded = (packet_type, 7, b"payload")
+                self.assertEqual(cc.decode_header(datagram), decoded if control and version == 1 else None)
+                self.assertEqual(cc.decode_audio_header(datagram), decoded if audio and version == 4 else None)
+        audio_header = cc.HEADER.pack(b"CNDR", 4, 0x10, 0, 0, 7)
+        self.assertIsNotNone(cc.decode_audio_header(audio_header + bytes(1384)))
+        self.assertIsNone(cc.decode_audio_header(audio_header + bytes(1385)))
+        with self.assertRaises(ValueError):
+            cc.encode(7, 0x10, b"")
+
     def test_commands(self):
-        builders = {"set_volume": cc.command_set_volume(0.5, True), "set_group_volume": cc.command_set_group_volume(1),
+        builders = {"set_volume": cc.command_set_volume(0.5, True), "set_group_volume": cc.command_set_group_volume(0.5),
                     "playback": cc.command_playback("previous"),
                     "set_source_priority": cc.command_set_source_priority(2, 9),
+                    "set_source_latency": cc.command_set_source_latency(2, 175),
                     "join": cc.command_join("10.0.0.7", 4010), "leave": cc.command_leave(), "flush": cc.command_flush(),
-                    "set_settings": cc.command_set_settings(latency_ms=300, channel_selection="left",
-                                                            clock_sync="both"),
+                    "set_settings": cc.command_set_settings(channel_selection="left", clock_sync="both"),
                     "set_codec": cc.command_set_codec("opus", 192, 3, 10),
                     "set_group_input_order": cc.command_set_group_input_order(1, [(7, 2)]),
                     "set_single_speaker": cc.command_set_single_speaker(True),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
+        self.assertEqual(builders["set_source_latency"][0], 12)
+        self.assertEqual(builders["set_single_speaker"][0], 13)
         for name, (kind, arguments) in builders.items():
             self.assertEqual(kind, cc.COMMAND_KINDS[name])
             datagram = cc.encode_command(1, 99, kind, arguments)
@@ -78,7 +95,8 @@ class Codec(unittest.TestCase):
         volume = pb.SetVolume.FromString(cc.command_set_volume(muted=True)[1])
         self.assertEqual((volume.HasField("level"), volume.HasField("muted"), volume.muted), (False, True, True))
         settings = pb.SetSettings.FromString(cc.command_set_settings(channel_selection="right")[1])
-        self.assertEqual((settings.channel_selection, settings.HasField("latency_ms")), (2, False))
+        self.assertEqual(settings, pb.SetSettings(channel_selection=pb.CHANNEL_SELECTION_RIGHT))
+        self.assertNotIn(1, pb.SetSettings.DESCRIPTOR.fields_by_number)
         for name, mode in (("beatlock_float", pb.CLOCK_SYNC_MODE_BEATLOCK_FLOAT),
                            ("beatlock_fixed", pb.CLOCK_SYNC_MODE_BEATLOCK_FIXED)):
             settings = pb.SetSettings.FromString(cc.command_set_settings(clock_sync=name)[1])
@@ -151,7 +169,9 @@ class Codec(unittest.TestCase):
         decoded = cc.decode_state(0xAB, payload)
         self.assertEqual(decoded["name"], "Desk")
         self.assertEqual(decoded["role"], "follower")
-        self.assertIsNone(decoded["single_speaker"])
+        self.assertIs(decoded["single_speaker"], False)
+        state.node.ClearField("single_speaker")
+        self.assertIsNone(cc.decode_state(0xAB, state.SerializeToString()))
         for enabled in (False, True):
             state.node.single_speaker = enabled
             self.assertIs(cc.decode_state(0xAB, state.SerializeToString())["single_speaker"], enabled)
@@ -164,7 +184,7 @@ class Codec(unittest.TestCase):
         closed = cc.decode_state(0xAB, pb.State(node=node(last_reply=6)).SerializeToString())
         self.assertEqual(closed["follower"]["last_reply"], "closed")
         unassigned = cc.decode_state(0xAB, pb.State(node=node(last_reply=4)).SerializeToString())
-        self.assertEqual(unassigned["follower"]["last_reply"], "unknown(4)")
+        self.assertIsNone(unassigned)
         self.assertEqual((decoded["sink_channels"], decoded["channel_selection"]), (1, "right"))
         self.assertEqual(decoded["codec"], {"codec": "opus", "opus_bitrate_kbps": 192, "opus_complexity": 7,
                                             "opus_loss_percent": 15, "fallback": False})
@@ -178,10 +198,23 @@ class Codec(unittest.TestCase):
         self.assertIsNone(cc.decode_state(0xAB, state.SerializeToString()[:-1]))
 
     def test_an_unknown_source_kind_reads_as_other(self):
-        sources = pb.Sources(sources=[pb.Source(id=1, kind=pb.SOURCE_KIND_BLUETOOTH), pb.Source(id=2, kind=2),
-                                      pb.Source(id=3, kind=9)])
+        sources = pb.Sources()
+        for index, kind in enumerate((pb.SOURCE_KIND_BLUETOOTH, 2, 9), start=1):
+            sources.sources.add(id=index, kind=kind, latency_ms=500, capabilities=3)
         decoded = cc.decode_state(0xAB, pb.State(sources=sources).SerializeToString())
         self.assertEqual([source["kind"] for source in decoded["sources"]], ["bluetooth", "other", "other"])
+
+    def test_sources_require_unique_ids_capabilities_and_input_latency(self):
+        state = pb.State(node=node())
+        state.sources.sources.add(id=1, latency_ms=50, capabilities=3)
+        source = state.sources.sources.add(id=2, latency_ms=65535, capabilities=3)
+        self.assertIsNotNone(cc.decode_state(0xAB, state.SerializeToString()))
+        for field, values in (("id", (0, 1, 65536)), ("latency_ms", (0, 49, 65536)), ("capabilities", (0, 1, 2))):
+            original = getattr(source, field)
+            for value in values:
+                setattr(source, field, value)
+                self.assertIsNone(cc.decode_state(0xAB, state.SerializeToString()))
+            setattr(source, field, original)
 
     def test_group_lists_ten_and_an_empty_one(self):
         group = pb.Group(followers=[pb.GroupMember(id=i, volume=pb.Volume(level=65535, muted=True))
@@ -259,11 +292,13 @@ class Codec(unittest.TestCase):
         self.assertEqual((merged.name, merged.latency_ms), ("X", 250))
         log = pb.Log(first_line=7, dropped=1, lines=[pb.LogLine(unit="esp", tag="wifi", level=pb.LOG_LEVEL_WARN,
                                                                 uptime_us=12, text="weak"),
-                                                     pb.LogLine(unit="stm32", text="boot", level=9)])
+                                                     pb.LogLine(unit="stm32", text="boot", level=pb.LOG_LEVEL_INFO)])
         self.assertEqual(cc.decode_log(log.SerializeToString()),
                          {"first_line": 7, "dropped": 1, "lines": [
                              {"unit": "esp", "tag": "wifi", "level": "warn", "uptime_us": 12, "text": "weak"},
-                             {"unit": "stm32", "tag": "", "level": "unknown(9)", "uptime_us": None, "text": "boot"}]})
+                             {"unit": "stm32", "tag": "", "level": "info", "uptime_us": None, "text": "boot"}]})
+        log.lines[1].level = 9
+        self.assertIsNone(cc.decode_log(log.SerializeToString()))
 
 
 class NodeRestart(unittest.TestCase):
@@ -289,7 +324,11 @@ class NodeRestart(unittest.TestCase):
         self.node.sendto(cc.encode(self.NODE_ID, cc.SUBSCRIBE_REPLY, reply.SerializeToString()), to)
 
     def push_state(self, to, sequence, name):
-        state = pb.State(sequence=sequence, revision=1, node=pb.Node(name=name, level=0x8000, leader_id=self.NODE_ID))
+        state = pb.State(sequence=sequence, revision=1,
+                         node=pb.Node(name=name, level=0x8000, leader_id=self.NODE_ID, single_speaker=False),
+                         sources=pb.Sources(), group=pb.Group())
+        if name is None:
+            state.node.ClearField("single_speaker")
         self.node.sendto(cc.encode(self.NODE_ID, cc.STATE, state.SerializeToString()), to)
 
     def subscribe(self, cookie, sequence, name):
@@ -305,16 +344,25 @@ class NodeRestart(unittest.TestCase):
                 continue
             self.reply(source, "accepted", cookie, subscribe.session)
             self.push_state(source, sequence, name)
-            return
+            return source
 
     def test_takes_the_states_of_a_restarted_node(self):
-        self.client.watch("localhost", self.port)
+        subscription = self.client.watch("localhost", self.port)
         self.subscribe(cookie=11, sequence=50_000, name="before")
         self.assertIsNotNone(self.client.wait_for_state("127.0.0.1", self.port, 3.0,
                                                         lambda s: s["name"] == "before"))
         # The restarted node has a new secret: the keepalive's cookie no longer verifies, and
         # its States count from 1 again.
-        self.subscribe(cookie=22, sequence=1, name="after")
+        source = self.subscribe(cookie=22, sequence=1, name=None)
+        deadline = time.monotonic() + 2.0
+        while not subscription.subscribed or subscription.cookie != 22:
+            self.assertLess(time.monotonic(), deadline, "no grant after restart")
+            time.sleep(0.01)
+        self.assertIsNone(self.client.wait_for_state("127.0.0.1", self.port, 0.1))
+        self.assertEqual(subscription.last_state, 0.0)
+        blocked = self.client.command("127.0.0.1", self.port, *cc.command_set_volume(0.15))
+        self.assertEqual(blocked["status"], "unavailable")
+        self.push_state(source, 1, "after")
         self.assertIsNotNone(self.client.wait_for_state("127.0.0.1", self.port, 3.0,
                                                         lambda s: s["name"] == "after"),
                              "the restarted node's State was dropped as an old one")
@@ -614,13 +662,13 @@ class SerializedRpc(unittest.TestCase):
         """A node that stalls running a command can drop the slot meanwhile and answer the queued
         retransmission `not_subscribed` after the first copy's `ok`. The call returns `ok`."""
         port = self.node.getsockname()[1]
-        subscription = self.client.watch("127.0.0.1", port)
+        subscription = self.client.watch("127.0.0.1", port, topics=0)
         while True:
             datagram, source = self.node.recvfrom(2048)
             if cc.decode_header(datagram)[0] == cc.SUBSCRIBE:
                 break
         reply = pb.SubscribeReply(status=cc.SUBSCRIBE_STATUS.index("accepted"), session=subscription.session,
-                                  cookie=7, topics=cc.DEFAULT_TOPICS)
+                                  cookie=7, topics=0)
         self.node.sendto(cc.encode(1, cc.SUBSCRIBE_REPLY, reply.SerializeToString()), source)
         deadline = time.monotonic() + 1.0
         while subscription.cookie != 7 and time.monotonic() < deadline:
@@ -686,10 +734,13 @@ class CallbackFailure(unittest.TestCase):
         raise self.failure
 
     def test_the_receive_thread_goes_on_and_the_next_calls_raise(self):
-        self.client.watch("127.0.0.1", self.port)
+        subscription = self.client.watch("127.0.0.1", self.port, topics=pb.TOPIC_NODE)
         _, source = self.node.recvfrom(2048)
+        reply = pb.SubscribeReply(session=subscription.session, cookie=7, topics=pb.TOPIC_NODE)
+        self.node.sendto(cc.encode(1, cc.SUBSCRIBE_REPLY, reply.SerializeToString()), source)
         for sequence in (1, 2):
-            state = pb.State(sequence=sequence, revision=1, node=pb.Node(name="node", level=0x8000, leader_id=1))
+            state = pb.State(sequence=sequence, revision=1,
+                             node=pb.Node(name="node", level=0x8000, leader_id=1, single_speaker=False))
             self.node.sendto(cc.encode(1, cc.STATE, state.SerializeToString()), source)
         deadline = time.monotonic() + 2.0
         while len(self.states) < 2 and time.monotonic() < deadline:
@@ -750,11 +801,12 @@ class Interop(unittest.TestCase):
         self.assertEqual(self.client.subscription("127.0.0.1", self.port).granted, cc.DEFAULT_TOPICS)
         self.assertEqual(state["id"], "000000000000f1c5")
         self.assertEqual(state["name"], "Fixture")
+        self.assertIs(state["single_speaker"], False)
         self.assertEqual(state["role"], "leader")
         self.assertEqual(state["http_port"], 80)
         self.assertAlmostEqual(state["volume"]["level"], 0.5, places=4)
         self.assertEqual(state["sources"], [{"id": 2, "name": "bluetooth", "priority": 100, "active": True,
-                                             "selected": True, "kind": "bluetooth",
+                                             "selected": True, "kind": "bluetooth", "latency_ms": 500,
                                              "capabilities": ["play", "pause", "next", "metadata", "artwork"]}])
         follower = state["leader"]["followers"][0]
         self.assertEqual(follower["id"], "00000000000000bb")
@@ -775,16 +827,23 @@ class Interop(unittest.TestCase):
 
     def test_commands_change_the_state(self):
         before = self.state()
-        ack = self.command(cc.command_set_volume(0.8))
+        ack = self.command(cc.command_set_volume(0.25))
         self.assertEqual(ack["status"], "ok")
         self.assertGreater(ack["revision"], before["revision"])
         after = self.state(lambda s: s["revision"] >= ack["revision"])
-        self.assertAlmostEqual(after["volume"]["level"], 0.8, places=4)
+        self.assertAlmostEqual(after["volume"]["level"], 0.25, places=4)
         self.assertEqual(self.command(cc.command_playback("play"))["status"], "ok")
         self.state(lambda s: s["now_playing"]["state"] == "playing")
         self.assertEqual(self.command(cc.command_playback("previous"))["status"], "not_supported")
         self.assertEqual(self.command(cc.command_set_source_priority(9, 1))["status"], "unknown_source")
-        self.assertEqual(self.command(cc.command_set_settings(latency_ms=5000))["status"], "bad_request")
+        for enabled in (True, False):
+            self.assertEqual(self.command(cc.command_set_single_speaker(enabled))["status"], "ok")
+            self.state(lambda s: s["single_speaker"] is enabled)
+        self.assertEqual(self.command(cc.command_set_source_latency(2, 175))["status"], "ok")
+        self.state(lambda s: s["sources"][0]["latency_ms"] == 175)
+        # A reserved field invalidates the entire edit, even alongside a valid channel change.
+        invalid = (cc.COMMAND_KINDS["set_settings"], b"\x08\x64\x10\x02")
+        self.assertEqual(self.command(invalid)["status"], "bad_request")
         self.assertEqual(self.command(cc.command_set_settings(channel_selection="left"))["status"], "ok")
         self.state(lambda s: s["channel_selection"] == "left")
         # The fixture's policy offers BeatLock Float and BeatLock Fixed only.
@@ -852,6 +911,8 @@ class Interop(unittest.TestCase):
         self.wait(lambda: subscription.device is not None and len(subscription.device["parts"]) == 2, "device sample")
         self.assertEqual(subscription.device["schema"], "conductor.control.Node")
         device = cc.merge_device(subscription.device, pb.Node())
+        self.assertTrue(device.HasField("single_speaker"))
+        self.assertIs(device.single_speaker, False)
         self.assertEqual((device.name, device.latency_ms), ("Fixture device", 250))
         self.wait(lambda: sum(len(log["lines"]) for log in self.logs) >= 3, "log lines")
         self.assertEqual((self.logs[0]["first_line"], self.logs[0]["dropped"]), (1, 4))
@@ -891,14 +952,14 @@ class Interop(unittest.TestCase):
         self.client._send(("127.0.0.1", self.port),
                           cc.encode_command(self.client.client_id, ahead, *cc.command_set_volume(0.2)))
         self.wait(lambda: abs(self.state()["volume"]["level"] - 0.2) < 0.001, "volume from the request ahead")
-        stale = self.command(cc.command_set_volume(0.6))
+        stale = self.command(cc.command_set_volume(0.4))
         self.assertEqual((stale["status"], stale["revision"]), ("stale", 0))
         self.assertNotEqual(subscription.session, session, "the stale Ack started no new session")
         self.assertAlmostEqual(self.state()["volume"]["level"], 0.2, places=3)
         # Once the node has the new session, the command runs.
         self.wait(lambda: subscription.subscribed, "acceptance of the new session")
-        self.assertEqual(self.command(cc.command_set_volume(0.6))["status"], "ok")
-        self.wait(lambda: abs(self.state()["volume"]["level"] - 0.6) < 0.001, "volume from the new session")
+        self.assertEqual(self.command(cc.command_set_volume(0.4))["status"], "ok")
+        self.wait(lambda: abs(self.state()["volume"]["level"] - 0.4) < 0.001, "volume from the new session")
 
     def test_application_command_carries_its_reply(self):
         # The fixture puts the command count before the echoed body.
