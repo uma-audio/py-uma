@@ -16,6 +16,7 @@ from .errors import (
     CommandUncertain,
     GroupConvergenceError,
     NodeUnavailable,
+    UnknownNode,
 )
 from .models import (
     Availability,
@@ -27,6 +28,7 @@ from .models import (
     NowPlaying,
     PlaybackState,
     Role,
+    Source,
     SourceAction,
     SourceCapability,
 )
@@ -57,6 +59,41 @@ def _follows(node: NodeSnapshot, leader_id: NodeId) -> bool:
 
 def _has_member(node: NodeSnapshot, member_id: NodeId) -> bool:
     return node.members is not None and any(member.node_id == member_id for member in node.members)
+
+
+def _same_stream(first: NodeSnapshot, second: NodeSnapshot) -> bool:
+    return (
+        first.publisher_id == second.publisher_id
+        and first.publisher_instance == second.publisher_instance
+    )
+
+
+def _source_id(node: NodeSnapshot) -> int | None:
+    if node.publisher_source is not None:
+        return node.publisher_source
+    if node.publisher_id in (None, node.node_id) and node.selected_source_id is not None:
+        return node.selected_source_id
+    return node.now_playing.source_id if node.now_playing is not None else None
+
+
+def _follows_stream(node: NodeSnapshot, leader: NodeSnapshot) -> bool:
+    # A follower that still considers itself the publisher executes playback locally.
+    return (
+        _follows(node, leader.node_id)
+        and _same_stream(node, leader)
+        and (node.publisher_source is None or node.publisher_source == _source_id(leader))
+    )
+
+
+def _publishes_to(publisher: NodeSnapshot, leader: NodeSnapshot) -> bool:
+    return (
+        publisher.node_id == leader.publisher_id
+        and leader.publisher_instance is not None
+        and _same_stream(publisher, leader)
+        and _follows(publisher, leader.node_id)
+        and _has_member(leader, publisher.node_id)
+        and _source_id(publisher) == _source_id(leader)
+    )
 
 
 def _track(playing: NowPlaying) -> tuple[str | None, str | None, str | None, int | None]:
@@ -94,7 +131,7 @@ class PlayerControl:
         assert previous is not None
         snapshot = project_state(previous.snapshot, update.payload)
         watch = update.generation, update.epoch
-        if previous.watch != watch:
+        if previous.watch != watch or not _same_stream(previous.snapshot, snapshot):
             self._track_changes.pop(update.node_id, None)
         elif _changed_track(previous.snapshot.now_playing, snapshot.now_playing):
             assert snapshot.now_playing is not None
@@ -397,37 +434,69 @@ class PlayerControl:
         )
         return await self._readback(leader.node_id, ack, timeout, matches)
 
+    def _source(self, node_id: NodeId) -> tuple[NodeObservation, NodeObservation, Source]:
+        node = self._require_current(node_id).snapshot
+        leader = self._leader(node)
+        if node.role is Role.FOLLOWER and not _follows_stream(node, leader.snapshot):
+            raise NodeUnavailable(node_id)
+        source_id = _source_id(leader.snapshot)
+        if source_id is None:
+            raise CommandRejected(leader.snapshot.node_id, AckStatus.NO_SOURCE)
+        publisher = leader
+        publisher_id = leader.snapshot.publisher_id
+        if publisher_id is not None and publisher_id != leader.snapshot.node_id:
+            publisher = self._require_current(publisher_id)
+            if not _publishes_to(publisher.snapshot, leader.snapshot):
+                raise NodeUnavailable(publisher_id)
+        for source in publisher.snapshot.sources or ():
+            if source.source_id == source_id:
+                return leader, publisher, source
+        raise CommandRejected(publisher.snapshot.node_id, AckStatus.NOT_SUPPORTED)
+
+    def active_source(self, node_id: NodeId) -> Source | None:
+        try:
+            _, _, source = self._source(node_id)
+        except (CommandRejected, NodeUnavailable, UnknownNode):
+            return None
+        return source
+
     async def source_action(
         self, node_id: NodeId, action: SourceAction, *, timeout: float
     ) -> NodeSnapshot:
-        node = self._require_current(node_id).snapshot
-        leader = self._leader(node)
-        before = leader.snapshot
-        source_id = before.selected_source_id or (
-            before.now_playing.source_id if before.now_playing is not None else None
-        )
-        if source_id is None:
-            raise CommandRejected(before.node_id, AckStatus.NO_SOURCE)
-        selected = next(
-            (source for source in before.sources or () if source.source_id == source_id), None
-        )
-        if selected is None or not selected.capabilities & _CAPABILITIES[action]:
-            raise CommandRejected(before.node_id, AckStatus.NOT_SUPPORTED)
+        leader, publisher, source = self._source(node_id)
+        if not source.capabilities & _CAPABILITIES[action]:
+            raise CommandRejected(publisher.snapshot.node_id, AckStatus.NOT_SUPPORTED)
 
         ack = await self._send(node_id, conductor.command_playback(action), timeout, forwards=True)
         if ack.status is AckStatus.OK:
+            if node_id != publisher.snapshot.node_id:
+                raise CommandUncertain(node_id, status=ack.status)
             return await self._readback(node_id, ack, timeout, lambda _: True)
-        if node_id == before.node_id or not _follows(node, before.node_id):
+        before = leader.snapshot
+        source_id = source.source_id
+        via_follower = node_id != before.node_id
+        if not via_follower and (publisher is leader or ack.watch != leader.watch):
             raise CommandUncertain(node_id, status=ack.status)
 
         def confirmed(snapshot: NodeSnapshot) -> bool:
-            follower = self._current(node_id)
-            if (
-                follower is None
-                or follower.watch != ack.watch
-                or not _follows(follower.snapshot, before.node_id)
-            ):
+            if not _same_stream(before, snapshot) or _source_id(snapshot) != source_id:
                 return False
+            if via_follower:
+                follower = self._current(node_id)
+                if (
+                    follower is None
+                    or follower.watch != ack.watch
+                    or not _follows_stream(follower.snapshot, snapshot)
+                ):
+                    return False
+            if publisher is not leader:
+                current = self._current(publisher.snapshot.node_id)
+                if (
+                    current is None
+                    or current.watch != publisher.watch
+                    or not _publishes_to(current.snapshot, snapshot)
+                ):
+                    return False
             playing = snapshot.now_playing
             if playing is None or playing.source_id != source_id:
                 return False
@@ -435,7 +504,7 @@ class PlayerControl:
                 return playing.state is PlaybackState.PLAYING
             if action is SourceAction.PAUSE:
                 return playing.state is PlaybackState.PAUSED
-            # Forwarded skips carry no leader Ack. A heartbeat or extrapolated
+            # Forwarded skips carry no publisher Ack. A heartbeat or extrapolated
             # position never establishes a skip. Require changed track metadata.
             change = self._track_changes.get(before.node_id)
             return (
@@ -445,7 +514,9 @@ class PlayerControl:
                 and change[2] >= ack.sent_at
             )
 
-        return await self._readback(node_id, ack, timeout, confirmed, forwarded_to=leader)
+        return await self._readback(
+            node_id, ack, timeout, confirmed, forwarded_to=leader if via_follower else None
+        )
 
     async def set_source_priority(
         self, node_id: NodeId, source_id: int, priority: int, *, timeout: float
