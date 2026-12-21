@@ -216,7 +216,7 @@ class HostChecks:
             self.run(f"ruff-{series}", [test, "-I", "-m", "ruff", "check", "--no-cache", "."], cwd=ROOT)
             self.run(f"mypy-{series}", [test, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"mypy-{series}"], cwd=ROOT)
-            self.pytest(test, f"core-{series}", [ROOT / "tests"], 261, fixture=fixture,
+            self.pytest(test, f"core-{series}", [ROOT / "tests"], 268, fixture=fixture,
                         path=test_paths)
             self.pytest(test, f"native-interop-{series}", [ROOT / "tests/test_conductor_control.py"],
                         35, fixture=fixture, path=test_paths)

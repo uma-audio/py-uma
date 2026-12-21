@@ -34,11 +34,14 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/ad1d2ceb39b82fe4a1d4eb396778904721c59458/ESP/esp32-comms-bridge/docs/speaker-control.md).
-DNS-SD discovery requires Conductor audio v3 and control v1 (`v=3`, `cv=1`).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/58dfc24f2e3fa5a78674bdd7c091794d924e48e9/ESP/esp32-comms-bridge/docs/speaker-control.md).
+DNS-SD discovery accepts Conductor audio v3 or v4 with control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`.
 For a manual connection, pass an `Endpoint` with the speaker's IPv4 address
 or hostname and control port. Include `audio_port` for a manual group leader.
+Group members must use the same audio version. `NodeSnapshot.audio_version`
+is the advertised version or `None` without DNS-SD. Before joining, the client
+also checks manual connections when their input reports identify the version.
 
 Use one async `UmaClient` context per controller and persist its
 `installation_id` across restarts. Address speakers by stable node ID.
@@ -106,8 +109,8 @@ action such as a volume step.
 | `VOLUME_UP`, `VOLUME_DOWN` | Adjust local volume by one 0.05 step. |
 | `PLAY_URL`, `ANNOUNCE` | Pass `url=` using the formats below. The addressed member offers music to its group. Announcements play locally. |
 
-Use `watch_nodes` for fast volume, mute, publisher and track updates. With
-audio protocol v3, `NodeSnapshot.publisher_id`, `publisher_instance` and
+Use `watch_nodes` for fast volume, mute, publisher and track updates.
+`NodeSnapshot.publisher_id`, `publisher_instance` and
 `publisher_source` identify the publishing speaker, stream and input.
 `uma.active_source(node_id)` returns the publisher's source and capabilities,
 or `None` if the latest snapshots cannot identify it. Use `source_action` with
@@ -180,6 +183,16 @@ even when all followers are offline.
 Pass `False` to return to ordinary grouping before changing membership.
 To dissolve the group, call `await uma.leave(leader_id)`. A follower that
 cannot reconnect can be released with `await uma.leave(follower_id)`.
+
+## Playout latency
+
+On audio v4, `Source.latency_ms` reports the configured latency of a local
+input. `NodeSettings.latency_ms` is the shared value or `None` if inputs
+differ. Calling `await uma.set_settings(node_id, NodeSettings(latency_ms=200))`
+updates every local input on that speaker, including on a follower. Each
+input uses the new value from its next segment. The client sends separate
+commands, so check the individual settings if a write fails. Older firmware
+uses the original speaker setting and reports `None` for each input.
 
 ## Network media
 

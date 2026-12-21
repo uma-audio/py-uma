@@ -25,6 +25,7 @@ class FakeNode(asyncio.DatagramProtocol):
         self.group = group
         self.node_id = node_id
         self.audio_port = audio_port
+        self.audio_version = 3
         self.transport: asyncio.DatagramTransport
         self.endpoint: Endpoint
         self.node = pb.Node(
@@ -287,6 +288,14 @@ class UdpGroup:
                         break
                 else:
                     return pb.ACK_STATUS_UNKNOWN_SOURCE, b""
+            case "set_source_latency":
+                for source in node.sources.sources:
+                    if source.id == request.set_source_latency.source:
+                        source.latency_ms = request.set_source_latency.latency_ms
+                        node.changed()
+                        break
+                else:
+                    return pb.ACK_STATUS_UNKNOWN_SOURCE, b""
             case "set_codec":
                 node.node.codec.CopyFrom(request.set_codec.codec)
                 node.node.stream_codec = node.node.codec.codec
@@ -318,7 +327,7 @@ class UdpGroup:
             addresses=[socket.inet_aton(node.endpoint.host)],
             port=node.audio_port,
             properties={
-                b"v": b"3",
+                b"v": str(node.audio_version).encode(),
                 b"cv": b"1",
                 b"id": f"{node.node_id:016x}".encode(),
                 b"ctl": str(node.endpoint.control_port).encode(),

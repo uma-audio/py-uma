@@ -55,6 +55,7 @@ class Codec(unittest.TestCase):
         builders = {"set_volume": cc.command_set_volume(0.5, True), "set_group_volume": cc.command_set_group_volume(1),
                     "playback": cc.command_playback("previous"),
                     "set_source_priority": cc.command_set_source_priority(2, 9),
+                    "set_source_latency": cc.command_set_source_latency(2, 175),
                     "join": cc.command_join("10.0.0.7", 4010), "leave": cc.command_leave(), "flush": cc.command_flush(),
                     "set_settings": cc.command_set_settings(latency_ms=300, channel_selection="left",
                                                             clock_sync="both"),
@@ -63,6 +64,8 @@ class Codec(unittest.TestCase):
                     "set_single_speaker": cc.command_set_single_speaker(True),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
+        self.assertEqual(builders["set_source_latency"][0], 12)
+        self.assertEqual(builders["set_single_speaker"][0], 13)
         for name, (kind, arguments) in builders.items():
             self.assertEqual(kind, cc.COMMAND_KINDS[name])
             datagram = cc.encode_command(1, 99, kind, arguments)
@@ -754,7 +757,7 @@ class Interop(unittest.TestCase):
         self.assertEqual(state["http_port"], 80)
         self.assertAlmostEqual(state["volume"]["level"], 0.5, places=4)
         self.assertEqual(state["sources"], [{"id": 2, "name": "bluetooth", "priority": 100, "active": True,
-                                             "selected": True, "kind": "bluetooth",
+                                             "selected": True, "kind": "bluetooth", "latency_ms": 500,
                                              "capabilities": ["play", "pause", "next", "metadata", "artwork"]}])
         follower = state["leader"]["followers"][0]
         self.assertEqual(follower["id"], "00000000000000bb")
@@ -784,6 +787,9 @@ class Interop(unittest.TestCase):
         self.state(lambda s: s["now_playing"]["state"] == "playing")
         self.assertEqual(self.command(cc.command_playback("previous"))["status"], "not_supported")
         self.assertEqual(self.command(cc.command_set_source_priority(9, 1))["status"], "unknown_source")
+        self.assertEqual(self.command(cc.command_set_single_speaker(True))["status"], "not_supported")
+        self.assertEqual(self.command(cc.command_set_source_latency(2, 175))["status"], "ok")
+        self.state(lambda s: s["sources"][0]["latency_ms"] == 175)
         self.assertEqual(self.command(cc.command_set_settings(latency_ms=5000))["status"], "bad_request")
         self.assertEqual(self.command(cc.command_set_settings(channel_selection="left"))["status"], "ok")
         self.state(lambda s: s["channel_selection"] == "left")
