@@ -109,9 +109,12 @@ action such as a volume step.
 Use `watch_nodes` for fast volume, mute, publisher and track updates. With
 audio protocol v3, `NodeSnapshot.publisher_id`, `publisher_instance` and
 `publisher_source` identify the publishing speaker, stream and input.
-`source_action` still checks the leader's local source capabilities and assumes
-forwarding to that leader. For a remote publisher, use `player_command` with
-`PlayerAction.PLAY` or `PlayerAction.PAUSE` so firmware handles routing.
+`uma.active_source(node_id)` returns the publisher's source and capabilities,
+or `None` if the latest snapshots cannot identify it. Use `source_action` with
+`SourceAction.PLAY`, `PAUSE`, `NEXT` or `PREVIOUS` from any group member.
+Forwarded skips require a track change on the same stream. A source without
+track metadata can accept the skip while the client raises `CommandUncertain`.
+Check playback before retrying.
 
 For short transitions such as announcements, `player_state` can be polled every
 250 ms. Give writes priority. Native URL actions have no operation ID or

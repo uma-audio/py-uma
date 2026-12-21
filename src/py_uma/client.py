@@ -25,6 +25,7 @@ from .models import (
     NodeSnapshot,
     PlayerAction,
     PlayerState,
+    Source,
     SourceAction,
     SpeakerCatalog,
     SpeakerInfo,
@@ -150,6 +151,10 @@ class UmaClient:
     ) -> NodeSnapshot:
         """Scale volumes through the selected node's current leader."""
         return await self._player().set_group_volume(node_id, level, timeout=timeout)
+
+    def active_source(self, node_id: NodeId) -> Source | None:
+        """Return the publisher's current source when verified by the latest snapshots."""
+        return self._player().active_source(node_id)
 
     async def source_action(
         self, node_id: NodeId, action: SourceAction, *, timeout: float = 3.0

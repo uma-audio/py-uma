@@ -20,6 +20,7 @@ from .models import (
     NodeId,
     NodeSettings,
     NodeSnapshot,
+    Source,
     SourceAction,
 )
 
@@ -76,6 +77,8 @@ class Player(Protocol):
     async def set_group_volume(
         self, node_id: NodeId, level: float, *, timeout: float
     ) -> NodeSnapshot: ...
+
+    def active_source(self, node_id: NodeId) -> Source | None: ...
 
     async def source_action(
         self, node_id: NodeId, action: SourceAction, *, timeout: float

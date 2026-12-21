@@ -19,6 +19,7 @@ from py_uma import (
     GroupMember,
     NodeSettings,
     NodeSnapshot,
+    NodeUnavailable,
     PlaybackState,
     Role,
     SourceAction,
@@ -28,7 +29,7 @@ from py_uma import (
     conductor,
 )
 from validation.provider_smoke import discover_pair
-from validation.udp_group import FakeNode, open_udp_group, pb
+from validation.udp_group import FakeNode, UdpGroup, open_udp_group, pb
 
 pytestmark = pytest.mark.asyncio
 
@@ -500,6 +501,7 @@ async def test_source_capabilities_and_forwarded_confirmation_use_leader_track()
         leader.playing = pb.NowPlaying(source=2, title="First track", position_ms=0)
         group.join(follower, leader)
         await connect(client, *group.nodes)
+        assert client.active_source(follower.node_id) == client.get_node(leader.node_id).sources[0]
         with pytest.raises(CommandRejected) as rejected:
             await client.source_action(follower.node_id, SourceAction.PREVIOUS)
         assert rejected.value.status is AckStatus.NOT_SUPPORTED
@@ -525,6 +527,88 @@ async def test_source_capabilities_and_forwarded_confirmation_use_leader_track()
 
         paused = await client.source_action(leader.node_id, SourceAction.PAUSE)
         assert paused.now_playing.state is PlaybackState.PAUSED
+        assert len(leader.commands) == 1
+
+
+def remote_source(group: UdpGroup) -> None:
+    leader, publisher = group.leader, group.follower
+    for member in group.nodes[1:]:
+        group.join(member, leader)
+    for member in group.nodes:
+        member.node.publisher_id = publisher.node_id
+        member.node.publisher_instance = 23
+        member.node.publisher_source = 7
+    publisher.node.selected_source = 7
+    publisher.sources.sources.add(id=7, capabilities=pb.CAPABILITY_NEXT | pb.CAPABILITY_PREVIOUS)
+    # Source IDs are local. Only the publisher's capabilities apply.
+    leader.sources.sources.add(id=7, capabilities=pb.CAPABILITY_PAUSE)
+    leader.playing = pb.NowPlaying(source=7, title="First track")
+
+
+async def test_remote_source_uses_publisher_capabilities_and_confirms_on_leader():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        leader, publisher, other = group.nodes
+        remote_source(group)
+        await connect(client, *group.nodes)
+        source = client.get_node(publisher.node_id).sources[0]
+        for member in group.nodes:
+            assert client.active_source(member.node_id) == source
+        with pytest.raises(CommandRejected) as rejected:
+            await client.source_action(leader.node_id, SourceAction.PAUSE)
+        assert rejected.value.status is AckStatus.NOT_SUPPORTED
+        assert rejected.value.node_id == publisher.node_id
+        assert not leader.commands
+
+        def forward(command):
+            assert command.playback.action == pb.PLAYBACK_ACTION_NEXT
+            leader.playing.title = "Next track"
+            leader.changed()
+            return pb.ACK_STATUS_FORWARDED
+
+        leader.command_hook = forward
+        skipped = await client.source_action(leader.node_id, SourceAction.NEXT)
+        assert skipped.node_id == leader.node_id and skipped.now_playing.title == "Next track"
+        previous = await client.source_action(other.node_id, SourceAction.PREVIOUS)
+        assert previous.node_id == leader.node_id and previous.now_playing.title == "Previous track"
+        assert len(leader.commands) == len(other.commands) == 1
+        assert not publisher.commands
+
+
+@pytest.mark.parametrize("mismatch", ["publisher_id", "publisher_instance", "publisher_source"])
+async def test_remote_source_disagreement_prevents_dispatch(mismatch):
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, publisher = group.nodes
+        remote_source(group)
+        setattr(publisher.node, mismatch, 99)
+        await connect(client, *group.nodes)
+        assert client.active_source(leader.node_id) is None
+        with pytest.raises(NodeUnavailable) as failure:
+            await client.source_action(leader.node_id, SourceAction.NEXT)
+        assert failure.value.node_id == publisher.node_id
+        assert not leader.commands and not publisher.commands
+
+
+@pytest.mark.parametrize("handover", [False, True])
+async def test_leader_forwarded_skip_requires_changed_metadata_on_the_same_stream(handover):
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        leader, publisher = group.nodes
+        remote_source(group)
+        await connect(client, *group.nodes)
+
+        def forward(_):
+            leader.playing.position_ms = 10
+            if handover:
+                for member in group.nodes:
+                    member.node.publisher_instance += 1
+                publisher.changed()
+                leader.playing.title = "Different stream"
+            leader.changed()
+            return pb.ACK_STATUS_FORWARDED
+
+        leader.command_hook = forward
+        with pytest.raises(CommandUncertain) as failure:
+            await client.source_action(leader.node_id, SourceAction.NEXT, timeout=0.2)
+        assert failure.value.status is AckStatus.FORWARDED
         assert len(leader.commands) == 1
 
 
