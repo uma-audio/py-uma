@@ -143,6 +143,32 @@ class NowPlaying:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupPeer:
+    node_id: NodeId
+    representative: NodeId | None
+
+
+@dataclass(frozen=True, slots=True)
+class GroupTopology:
+    """Saved bond, playback route and the last logical membership operation."""
+
+    revision: int
+    representative: NodeId | None
+    members: tuple[NodeId, ...]
+    leader_id: NodeId | None
+    leader_instance: int
+    capacity: int
+    free_slots: int
+    operation: int
+    status: str
+    playback: tuple[GroupPeer, ...]
+
+    @property
+    def has_bonds(self) -> bool:
+        return bool(self.representative or any(peer.representative for peer in self.playback))
+
+
+@dataclass(frozen=True, slots=True)
 class NodeSnapshot:
     """Latest state for a stable node ID, including last-known offline state.
 
@@ -171,6 +197,8 @@ class NodeSnapshot:
     publisher_instance: int | None = None
     publisher_source: int | None = None
     single_speaker: bool | None = None
+    leader_instance: int | None = None
+    topology: GroupTopology | None = None
 
 
 @dataclass(frozen=True, slots=True)

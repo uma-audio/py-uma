@@ -165,7 +165,7 @@ async def test_cached_dns_sd_uses_ipv4_srv_port_and_verified_sender(mdns):
             await _until(lambda: bool(transport.watches))
         finally:
             loop.set_task_factory(previous_factory)
-        assert transport.installed == [(endpoint, 1, _NODE, 15)]
+        assert transport.installed == [(endpoint, 1, _NODE, 0x20F)]
         transport.grant(endpoint, node_id=0xB2)
         transport.grant(endpoint, status="cookie_required")
         transport.liveness(endpoint, Availability.ONLINE)
@@ -235,7 +235,7 @@ async def test_current_advertisement_audio_port_and_uppercase_keys(
     async with discovery.open_discovery(_config(browse=True, zeroconf=mdns), nodes, transport):
         mdns.record("Audio", _info("Audio", port=port, txt=text))
         await _until(lambda: bool(transport.watches))
-        assert transport.installed == [(Endpoint(_IP, 4055, expected_audio), 1, _NODE, 15)]
+        assert transport.installed == [(Endpoint(_IP, 4055, expected_audio), 1, _NODE, 0x20F)]
 
 
 @pytest.mark.asyncio
@@ -426,7 +426,7 @@ async def test_dns_pending_generation_and_removed_resolver_cannot_bind(mdns):
         await _until(lambda: bool(transport.watches))
         finish.set()
         await asyncio.sleep(0)
-        assert transport.installed == [(endpoint, 1, _NODE, 15), (endpoint, 2, _NODE, 15)]
+        assert transport.installed == [(endpoint, 1, _NODE, 0x20F), (endpoint, 2, _NODE, 0x20F)]
         transport.send(Update("grant", endpoint, 1, _NODE, status="accepted", topics=15))
         assert nodes.snapshots() == ()
         transport.ready(endpoint)

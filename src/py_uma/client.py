@@ -129,12 +129,20 @@ class UmaClient:
     async def join(
         self, node_id: NodeId, leader_id: NodeId, *, timeout: float = 8.0
     ) -> GroupChange:
-        """Join a physical node to a leader and wait for both sides to converge."""
+        """Join a standalone speaker or a bond representative to a playback leader."""
         return await self._player().join(node_id, leader_id, timeout=timeout)
 
     async def leave(self, node_id: NodeId, *, timeout: float = 8.0) -> GroupChange:
         """Detach a follower or dissolve the selected leader's group."""
         return await self._player().leave(node_id, timeout=timeout)
+
+    async def unpair(self, node_id: NodeId, *, timeout: float = 8.0) -> NodeSnapshot:
+        """Release a saved bond on its representative."""
+        return await self._player().unpair(node_id, timeout=timeout)
+
+    async def release_orphan(self, node_id: NodeId, *, timeout: float = 8.0) -> NodeSnapshot:
+        """Explicitly recover an orphan whose representative is unreachable."""
+        return await self._player().release_orphan(node_id, timeout=timeout)
 
     async def set_single_speaker(
         self, leader_id: NodeId, enabled: bool, *, timeout: float = 8.0

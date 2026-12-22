@@ -53,8 +53,8 @@ class Codec(unittest.TestCase):
 
     def test_header_version_and_packet_type_must_match_the_channel(self):
         for packet_type in range(256):
-            control = 0x30 <= packet_type <= 0x3C
-            audio = 1 <= packet_type <= 3 or 0x10 <= packet_type <= 0x1E or packet_type in (0x20, 0x21)
+            control = 0x30 <= packet_type <= 0x3D
+            audio = 1 <= packet_type <= 3 or 0x10 <= packet_type <= 0x1E or packet_type in (0x20, 0x21, 0x22, 0x23)
             for version in (0, 1, 2, 3, 4, 5):
                 datagram = cc.HEADER.pack(b"CNDR", version, packet_type, 0, 0, 7) + b"payload"
                 decoded = (packet_type, 7, b"payload")
@@ -76,6 +76,7 @@ class Codec(unittest.TestCase):
                     "set_codec": cc.command_set_codec("opus", 192, 3, 10),
                     "set_group_input_order": cc.command_set_group_input_order(1, [(7, 2)]),
                     "set_single_speaker": cc.command_set_single_speaker(True),
+                    "edit_group": cc.command_edit_group("detach", 1, 2),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
         self.assertEqual(builders["set_source_latency"][0], 12)
@@ -141,7 +142,8 @@ class Codec(unittest.TestCase):
         self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=10).SerializeToString())["status"], "busy")
         self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=11).SerializeToString())["status"], "stale_revision")
         self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=12).SerializeToString())["status"], "incomplete")
-        self.assertIsNone(cc.decode_ack(pb.Ack(request_id=7, status=13).SerializeToString()))
+        self.assertIsNone(cc.decode_ack(pb.Ack(request_id=7, status=14).SerializeToString()))
+        self.assertEqual(cc.decode_ack(pb.Ack(request_id=7, status=13).SerializeToString())["status"], "pending")
         chunk = pb.ArtworkChunk(source=2, revision=7, offset=0, total_size=3, data=b"abc")
         self.assertEqual(cc.decode_artwork_chunk(chunk.SerializeToString())["bytes"], b"abc")
         self.assertIsNone(cc.decode_artwork_chunk(chunk.SerializeToString()[:-1]))
@@ -318,9 +320,9 @@ class NodeRestart(unittest.TestCase):
         self.client.close()
         self.node.close()
 
-    def reply(self, to, status, cookie, session):
+    def reply(self, to, status, cookie, session, topics=cc.DEFAULT_TOPICS):
         reply = pb.SubscribeReply(status=cc.SUBSCRIBE_STATUS.index(status), session=session, cookie=cookie,
-                                  topics=cc.DEFAULT_TOPICS if status == "accepted" else 0)
+                                  topics=topics if status == "accepted" else 0)
         self.node.sendto(cc.encode(self.NODE_ID, cc.SUBSCRIBE_REPLY, reply.SerializeToString()), to)
 
     def push_state(self, to, sequence, name):
@@ -342,9 +344,58 @@ class NodeRestart(unittest.TestCase):
             if subscribe.cookie != cookie:
                 self.reply(source, "cookie_required", cookie, subscribe.session)
                 continue
-            self.reply(source, "accepted", cookie, subscribe.session)
+            self.reply(source, "accepted", cookie, subscribe.session, subscribe.topics)
             self.push_state(source, sequence, name)
             return source
+
+    def test_reacquires_each_stream_after_a_late_pre_restart_packet(self):
+        subscription = self.client.watch("127.0.0.1", self.port, topics=cc.PLAYER_TOPICS)
+        self.subscribe(cookie=11, sequence=50_000, name="before")
+        source = self.subscribe(cookie=22, sequence=1, name="after")
+
+        def wait_until(predicate):
+            deadline = time.monotonic() + 2.0
+            while not predicate():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
+        def topology(sequence):
+            report = pb.GroupTopology(
+                sequence=sequence, revision=1, leader_id=self.NODE_ID, leader_instance=7,
+                capacity=5, free_slots=4, playback=[pb.GroupPeer(id=self.NODE_ID)],
+            )
+            self.node.sendto(cc.encode(self.NODE_ID, cc.GROUP_TOPOLOGY, report.SerializeToString()), source)
+
+        wait_until(lambda: subscription.sequence == 1)
+        for kind in (cc.STATE, cc.GROUP_TOPOLOGY):
+            with self.subTest(kind=kind):
+                def push(sequence):
+                    if kind == cc.STATE:
+                        self.push_state(source, sequence, "delayed")
+                    else:
+                        topology(sequence)
+
+                def current():
+                    return subscription.sequence if kind == cc.STATE else subscription.topology_sequence
+
+                original = subscription.session
+                push(50_001)
+                wait_until(lambda: current() == 50_001)
+                push(2)
+                time.sleep(0.12)
+                self.assertEqual(current(), 50_001)
+                self.assertEqual(subscription.session, original)
+                # The rejected packet cannot itself become a fresh sample.
+                with mock.patch.object(cc, "STALE_AFTER", 0.10):
+                    push(3)
+                    wait_until(lambda: subscription.session != original)
+                self.assertIsNone(subscription.state)
+                self.assertIsNone(subscription.topology)
+                self.assertFalse(subscription.subscribed)
+                self.subscribe(cookie=22, sequence=4, name="reacquired")
+                topology(4)
+                wait_until(lambda: subscription.sequence == subscription.topology_sequence == 4)
+                self.assertEqual(subscription.state["name"], "reacquired")
 
     def test_takes_the_states_of_a_restarted_node(self):
         subscription = self.client.watch("localhost", self.port)
@@ -839,6 +890,11 @@ class Interop(unittest.TestCase):
         for enabled in (True, False):
             self.assertEqual(self.command(cc.command_set_single_speaker(enabled))["status"], "ok")
             self.state(lambda s: s["single_speaker"] is enabled)
+            sub = self.client.watch("127.0.0.1", self.port, cc.DEFAULT_TOPICS | pb.TOPIC_GROUP_TOPOLOGY)
+            self.wait(lambda: sub.topology and bool(sub.topology.representative) == enabled, "topology")
+            self.assertEqual(sub.topology.capacity, 5)
+            self.assertEqual(sub.topology.members, (0xF1C5, 0xBB) if enabled else ())
+            self.assertEqual(sub.topology.free_slots, 3)
         self.assertEqual(self.command(cc.command_set_source_latency(2, 175))["status"], "ok")
         self.state(lambda s: s["sources"][0]["latency_ms"] == 175)
         # A reserved field invalidates the entire edit, even alongside a valid channel change.

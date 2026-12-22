@@ -22,7 +22,7 @@ from py_uma.diagnostics import (
     MonitorSample,
 )
 
-CORE = conductor.STATE_TOPICS
+CORE = conductor.PLAYER_TOPICS
 DEVICE = DiagnosticTopic.DEVICE
 DEBUG = DiagnosticTopic.DEBUG
 LOG = DiagnosticTopic.LOG
@@ -275,7 +275,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
     with Peer() as old, Peer() as new:
         async with UmaClient(installation_id=CLIENT_ID, zeroconf=mdns) as client:
             announce(old, ServiceStateChange.Added)
-            first, old_address = await old.subscribe()
+            first, old_address = await old.subscribe(CORE)
             old.accept(old_address, first.session)
             old.state(old_address)
             await _until(lambda: client.get_node(old.node_id) is not None)
@@ -286,7 +286,7 @@ async def test_diagnostics_rebind_with_same_id_and_clear_on_reboot_and_loss(monk
                 initial = await next_sample(updates, LogPacket)
 
                 announce(new, ServiceStateChange.Updated)
-                moved, new_address = await new.subscribe()
+                moved, new_address = await new.subscribe(CORE)
                 new.accept(new_address, moved.session)
                 new.state(new_address)
                 moved = await grant(new, LOG | DEVICE)

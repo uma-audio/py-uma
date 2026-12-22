@@ -156,8 +156,8 @@ class HostChecks:
         require(not re.search(r"\b(?:skipped|xfailed|xpassed)\b", output.splitlines()[-1]),
                 f"{label}: a required case did not pass")
         if label.startswith("core-"):
-            require("2 subtests passed" in output.splitlines()[-1],
-                    f"{label}: both required subtests must pass")
+            require("4 subtests passed" in output.splitlines()[-1],
+                    f"{label}: all four required subtests must pass")
         if fixture is not None and "interop" in label:
             count = sum(case.get("classname", "").endswith(".Interop") for case in cases)
             require(count == 8, f"{label}: expected all eight native tests; found {count}")
@@ -216,10 +216,10 @@ class HostChecks:
             self.run(f"ruff-{series}", [test, "-I", "-m", "ruff", "check", "--no-cache", "."], cwd=ROOT)
             self.run(f"mypy-{series}", [test, "-I", "-m", "mypy", "--cache-dir",
                      self.report / f"mypy-{series}"], cwd=ROOT)
-            self.pytest(test, f"core-{series}", [ROOT / "tests"], 327, fixture=fixture,
+            self.pytest(test, f"core-{series}", [ROOT / "tests"], 331, fixture=fixture,
                         path=test_paths)
             self.pytest(test, f"native-interop-{series}", [ROOT / "tests/test_conductor_control.py"],
-                        37, fixture=fixture, path=test_paths)
+                        38, fixture=fixture, path=test_paths)
 
             runtime = self.venv(python, f"runtime-{series}", core_wheel, "ifaddr==0.2.0",
                                 "protobuf==7.36.2", "zeroconf==0.151.5")
@@ -233,7 +233,7 @@ class HostChecks:
             self.run(f"min-runtime-version-{series}", [minimum, "-I", "-c",
                      "import google.protobuf; assert google.protobuf.__version__ == '6.33.5'"])
             self.pytest(minimum, f"min-interop-{series}", [ROOT / "tests/test_conductor_control.py"],
-                        37, fixture=fixture, path=test_paths)
+                        38, fixture=fixture, path=test_paths)
 
             console = self.venv(python, f"console-{series}", "-r",
                                 CONSOLE_PROJECT / "requirements-dev.txt", core_wheel, console_wheel)

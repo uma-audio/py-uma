@@ -66,6 +66,22 @@ async def connect(client: UmaClient, *nodes: FakeNode) -> tuple[NodeSnapshot, ..
     )
 
 
+def leader_topology(leader: FakeNode, *bonds: tuple[FakeNode, ...], revision: int = 1):
+    rooms = {node.node_id: bond[0].node_id for bond in bonds for node in bond}
+    members = [peer for peer, rep in rooms.items() if rep == leader.node_id]
+    ids = dict.fromkeys((leader.node_id, *leader.members, *rooms))
+    return pb.GroupTopology(
+        revision=revision,
+        capacity=5,
+        free_slots=5 - len(ids),
+        leader_id=leader.node_id,
+        leader_instance=leader.node.leader_instance,
+        representative=rooms.get(leader.node_id, 0),
+        members=members,
+        playback=[pb.GroupPeer(id=node, representative=rooms.get(node, 0)) for node in ids],
+    )
+
+
 async def pending(task: asyncio.Task, timeout: float = 0.06) -> None:
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(asyncio.shield(task), timeout)
@@ -302,7 +318,19 @@ async def test_single_speaker_protects_the_existing_group():
         def toggle(command):
             if command.WhichOneof("kind") == "set_single_speaker":
                 for peer in (leader, left, right):
-                    peer.node.single_speaker = command.set_single_speaker.enabled
+                    enabled = command.set_single_speaker.enabled
+                    if peer is leader:
+                        peer.topology = (
+                            leader_topology(leader, (leader, left, right))
+                            if enabled else leader_topology(leader)
+                        )
+                    else:
+                        peer.topology = pb.GroupTopology(
+                            revision=1, capacity=5, leader_id=leader.node_id,
+                            leader_instance=1, representative=leader.node_id if enabled else 0,
+                            members=[leader.node_id, left.node_id, right.node_id] if enabled else [],
+                        )
+                    peer.node.single_speaker = enabled
                     peer.changed()
                 return pb.ACK_STATUS_OK
 
@@ -332,17 +360,67 @@ async def test_orphaned_single_speaker_can_leave_without_a_leader_readback():
         leader.online = False
         group.join(follower, leader)
         follower.node.single_speaker = True
+        follower.topology = pb.GroupTopology(
+            revision=1, capacity=5, leader_id=leader.node_id, leader_instance=1,
+            representative=leader.node_id, members=[leader.node_id, follower.node_id],
+        )
         (waiting,) = await connect(client, follower)
         assert waiting.role is Role.FOLLOWER and not waiting.subscribed_to_leader
 
         def release(command):
-            assert command.WhichOneof("kind") == "leave"
+            assert command.edit_group.action == pb.GROUP_ACTION_RELEASE
             follower.node.single_speaker = False
+            follower.topology = leader_topology(follower, revision=2)
+            follower.topology.operation = command.edit_group.operation
+            follower.topology.status = pb.GROUP_OPERATION_SUCCEEDED
+            group.leave(follower)
+            return pb.ACK_STATUS_OK
 
         follower.command_hook = release
-        detached = await client.leave(follower.node_id, timeout=1)
-        assert detached.node.role is Role.STANDALONE and detached.node.single_speaker is False
-        assert detached.leader is None
+        with pytest.raises(CommandRejected):
+            await client.leave(follower.node_id)
+        detached = await client.release_orphan(follower.node_id, timeout=1)
+        assert detached.role is Role.STANDALONE and detached.single_speaker is False
+
+
+async def test_topology_does_not_prevent_ordinary_follower_or_leader_moves():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        first, moving, second = group.nodes
+        for peer in group.nodes:
+            peer.topology = leader_topology(peer)
+        await connect(client, *group.nodes)
+
+        async def move(node, leader):
+            def execute(request):
+                assert request.WhichOneof("kind") == "join"
+                for peer in group.nodes:
+                    peer.push_state = False
+                group.join(node, leader)
+                for peer in group.nodes:
+                    peer.topology = (
+                        leader_topology(peer, revision=peer.revision + 1)
+                        if peer.node.role == pb.ROLE_LEADER
+                        else pb.GroupTopology(
+                            revision=peer.revision + 1, capacity=5,
+                            leader_id=peer.leader_id, leader_instance=1,
+                        )
+                    )
+                    peer.push_state = True
+                    peer.heartbeat()
+                return pb.ACK_STATUS_OK
+
+            node.command_hook = execute
+            result = await client.join(node.node_id, leader.node_id, timeout=2)
+            assert result.node.topology.leader_id == leader.node_id
+            assert node.commands[-1].join.leader.port == leader.audio_port
+            return result
+
+        await move(moving, first)
+        await move(moving, second)
+        assert client.get_node(first.node_id).role is Role.STANDALONE
+        result = await move(second, first)
+        assert result.former_member_ids == (moving.node_id,)
+        assert client.get_node(moving.node_id).role is Role.STANDALONE
 
 
 async def test_joining_another_leader_dissolves_old_group_and_preserves_unknown_ids():
@@ -963,3 +1041,97 @@ async def test_priority_flush_codec_settings_and_wire_refusals():
                 leader.node_id, NodeSettings(channel_selection=ChannelSelection.LEFT)
             )
         assert stereo.value.status is AckStatus.NOT_SUPPORTED
+
+
+async def test_bond_join_waits_for_the_matching_operation_and_only_contacts_the_representative():
+    async with open_udp_group(count=3) as group, UmaClient(discover=False) as client:
+        rep, mate, kitchen = group.nodes
+        group.join(mate, rep)
+        ids = [rep.node_id, mate.node_id]
+        rep.node.single_speaker = mate.node.single_speaker = True
+        rep.topology = leader_topology(rep, (rep, mate), revision=7)
+        mate.topology = pb.GroupTopology(
+            revision=7, capacity=5, leader_id=rep.node_id, leader_instance=1,
+            representative=rep.node_id, members=ids,
+        )
+        kitchen.topology = leader_topology(kitchen, revision=3)
+        await connect(client, *group.nodes)
+
+        def reserve(command):
+            edit = command.edit_group
+            assert edit.action == pb.GROUP_ACTION_JOIN
+            assert edit.revision == 7 and edit.operation
+            assert edit.leader_id == kitchen.node_id and edit.leader.port == kitchen.audio_port
+            assert edit.leader_instance == 1
+            rep.topology.operation = edit.operation
+            rep.topology.status = pb.GROUP_OPERATION_PENDING
+            rep.changed()
+            return pb.ACK_STATUS_PENDING
+
+        rep.command_hook = reserve
+        joining = asyncio.create_task(client.join(rep.node_id, kitchen.node_id, timeout=3))
+        await commands(rep, 1)
+        await pending(joining)
+        rep.node.role = pb.ROLE_FOLLOWER
+        rep.node.leader_id = rep.topology.leader_id = kitchen.node_id
+        rep.node.subscribed = True
+        rep.members.clear()
+        rep.topology.ClearField("playback")
+        rep.topology.free_slots = 0
+        operation = rep.topology.operation
+        rep.topology.status = pb.GROUP_OPERATION_SUCCEEDED
+        rep.topology.operation = operation % 0xffffffff + 1
+        rep.changed()
+        await pending(joining)
+        rep.topology.operation = operation
+        rep.changed()
+        await pending(joining)
+        kitchen.members[rep.node_id] = rep.volume
+        kitchen.topology = leader_topology(kitchen, (rep, mate), revision=4)
+        kitchen.changed()
+        await pending(joining)  # The second physical subscription has not arrived.
+        kitchen.members[mate.node_id] = mate.volume
+        kitchen.changed()
+        result = await joining
+        assert result.leader.members == (
+            GroupMember(rep.node_id, result.node.volume),
+            GroupMember(mate.node_id, result.node.volume),
+        )
+        assert await client.join(rep.node_id, kitchen.node_id) == result
+        assert result.node.topology.members == tuple(ids)
+        assert not mate.commands and not kitchen.commands and len(rep.commands) == 1
+
+        def reject(command):
+            assert command.edit_group.action == pb.GROUP_ACTION_DETACH
+            rep.topology.operation = command.edit_group.operation
+            rep.topology.status = pb.GROUP_OPERATION_FAILED
+            rep.changed()
+            return pb.ACK_STATUS_PENDING
+
+        rep.command_hook = reject
+        with pytest.raises(CommandRejected) as refused:
+            await client.leave(rep.node_id)
+        assert refused.value.status is AckStatus.FAILED
+
+
+async def test_standalone_room_detaches_by_ticket_when_no_bonds_remain():
+    async with open_udp_group() as group, UmaClient(discover=False) as client:
+        speaker, leader = group.nodes
+        group.join(speaker, leader)
+        speaker.topology = pb.GroupTopology(
+            revision=3, capacity=5, leader_id=leader.node_id, leader_instance=1,
+        )
+        await connect(client, *group.nodes)
+
+        def detach(request):
+            edit = request.edit_group
+            assert edit.action == pb.GROUP_ACTION_DETACH and edit.revision == 3
+            speaker.topology = leader_topology(speaker, revision=4)
+            speaker.topology.operation = edit.operation
+            speaker.topology.status = pb.GROUP_OPERATION_SUCCEEDED
+            group.leave(speaker)
+            return pb.ACK_STATUS_OK
+
+        speaker.command_hook = detach
+        change = await client.leave(speaker.node_id)
+        assert change.node.role is Role.STANDALONE and not leader.commands
