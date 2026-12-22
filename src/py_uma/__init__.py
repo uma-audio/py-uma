@@ -47,6 +47,7 @@ from .models import (
     SpeakerSnapshot,
     Volume,
 )
+from .voice import VoiceRun
 
 __all__ = [
     "AckStatus",
@@ -91,5 +92,6 @@ __all__ = [
     "UmaClient",
     "UmaError",
     "UnknownNode",
+    "VoiceRun",
     "Volume",
 ]

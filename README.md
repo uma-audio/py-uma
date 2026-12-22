@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/9a32bf52bf55ead4085bbd61ace94c4fcdb65b93/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/76290502a32d316b435b888e2a2155e1d2e45a07/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`. A
 conflicting version for the same speaker and control address disables that
@@ -127,6 +127,43 @@ history. A new accepted request of the same kind replaces the previous native
 request. Active provider operations take precedence. For operation tracking,
 use the provider API below. Control packets carry URLs in clear text, so use
 a trusted LAN and keep signed URLs out of logs.
+
+## Native voice
+
+`SpeakerInfo.voice_port` is the TCP port for voice, or zero when unavailable.
+`SpeakerSnapshot.microphone_privacy` is `True` when the physical switch mutes
+the microphones and `None` if the speaker has no current switch reading.
+Subscribe only while privacy is explicitly `False`. Cancel the listening task
+on a missing reading, privacy change or lost speaker feed.
+
+```python
+from py_uma import VoiceRun
+
+
+async def on_wake(run: VoiceRun):
+    print(run.wake_word)
+    async for pcm in run.audio():
+        if await recognizer.feed(pcm):
+            run.stop()
+    # Play any reply with uma.announce and wait for its terminal media_status.
+
+
+await uma.listen_voice(node_id, on_wake)
+```
+
+The speaker accepts one voice client. Reading the first chunk accepts the wake
+and starts the unencrypted 16 kHz mono S16LE stream. Return without reading to
+decline. `run.stop()` stops capture while the handler prepares its reply.
+Returning releases the run. A speaker abort or disconnection cancels the handler.
+The optional `on_connected` callback runs once after the speaker confirms the
+subscription. Back off before retrying a failed connection.
+
+Once connected, call `await uma.request_voice_input(node_id)` from another
+task to wake that speaker. The same handler receives a run with an empty
+`wake_word`. The call returns when the speaker confirms the wake. A busy
+speaker or a refusal raises `CommandRejected`, and no response within two
+seconds raises `CommandUncertain`. Cancelling a pending request or timing it
+out prevents a late response from starting capture.
 
 ## Provider example
 

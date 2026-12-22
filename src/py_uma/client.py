@@ -1,6 +1,6 @@
 """Async provider interface for one controller installation."""
 
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import Self
@@ -32,6 +32,7 @@ from .models import (
     SpeakerResult,
     SpeakerSnapshot,
 )
+from .voice import VoiceRun
 
 _MAX_NODE_ID = (1 << 64) - 1
 
@@ -211,6 +212,28 @@ class UmaClient:
         fresh valid sample raises NodeUnavailable.
         """
         return self._speaker().watch(node_id, timeout=timeout)
+
+    async def listen_voice(
+        self,
+        node_id: NodeId,
+        on_wake: Callable[[VoiceRun], Awaitable[None]],
+        *,
+        on_connected: Callable[[], None] | None = None,
+    ) -> None:
+        """Subscribe to local and requested wakes until cancelled or disconnected.
+
+        Read run.audio() to accept a wake. Return after any reply has finished.
+        A speaker abort or disconnection cancels the in-progress handler.
+        """
+        await self._speaker().listen_voice(node_id, on_wake, on_connected)
+
+    async def request_voice_input(self, node_id: NodeId) -> None:
+        """Ask the subscribed speaker to wake and wait up to two seconds for confirmation.
+
+        A confirmed wake goes to the existing listen_voice handler with an empty
+        wake word. The handler decides whether to accept the audio as usual.
+        """
+        await self._speaker().request_voice_input(node_id)
 
     async def set_feature(
         self,

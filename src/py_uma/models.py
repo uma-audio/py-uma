@@ -284,6 +284,7 @@ class SpeakerInfo:
     player_actions: tuple[PlayerAction, ...]
     formats: tuple[MediaFormat, ...]
     catalog_revision: int
+    voice_port: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,3 +330,4 @@ class SpeakerSnapshot:
     player: PlayerState
     values: Mapping[str, float | str | None]
     received_at: float
+    microphone_privacy: bool | None = None

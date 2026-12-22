@@ -13,7 +13,7 @@ from pathlib import Path
 import py_uma
 from py_uma import UmaClient
 
-PRODUCTION_MODULES = ("conductor", "device_control", "device_state")
+PRODUCTION_MODULES = ("conductor", "device_control", "device_state", "voice")
 RETIRED_MODULES = ("bench", "bench_diagnostics", "bench_helpers", "bench_media")
 
 
