@@ -32,6 +32,7 @@ class FakeNode(asyncio.DatagramProtocol):
             leader_id=node_id,
             publisher_id=node_id,
             publisher_instance=1,
+            leader_instance=1,
             single_speaker=False,
             sink_channels=1,
             latency_ms=100,
@@ -45,7 +46,8 @@ class FakeNode(asyncio.DatagramProtocol):
         self.playing: Any = None
         self.sequence = 0
         self.revision = 0
-        self.core_topics = conductor.STATE_TOPICS
+        self.core_topics = conductor.PLAYER_TOPICS
+        self.topology: Any = None
         self.cookie = 1
         self.online = True
         self.push_state = True
@@ -174,6 +176,9 @@ class FakeNode(asyncio.DatagramProtocol):
                 entry = state.group.followers.add(id=node_id)
                 if volume is not None:
                     entry.volume.CopyFrom(volume)
+        if self.topology is not None and topics & pb.TOPIC_GROUP_TOPOLOGY:
+            self.topology.sequence = self.sequence
+            self._send(conductor.GROUP_TOPOLOGY, self.topology, address)
         self._send(conductor.STATE, state, address)
 
 

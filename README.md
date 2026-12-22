@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/76290502a32d316b435b888e2a2155e1d2e45a07/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/96a1d5c3eae6a3273d535ac2343b523f188bbec8/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`. A
 conflicting version for the same speaker and control address disables that
@@ -213,15 +213,28 @@ async def play_rooms(leader_id, follower_id, track_url, clip_url, *, zeroconf=No
 
 ## Single-speaker groups
 
-Call `await uma.set_single_speaker(leader_id, True)`
-on an existing group. Use `set_volume` on its leader for the shared level
-and mute. `NodeSnapshot.single_speaker` is true on all bonded speakers, false
-when the mode is off and `None` until node state arrives. The leader keeps its role
-even when all followers are offline.
+Call `await uma.set_single_speaker(leader_id, True)` on an ordinary group.
+Its leader becomes the room representative. `NodeSnapshot.single_speaker` stays
+true on every bonded device even while another room leads playback. Each
+`NodeSnapshot.topology` lists the saved members and current playback leader.
+On a leader, group the physical `playback` entries by `representative` (or
+`node_id` for a standalone) to show one control per room. `free_slots` counts
+unreserved physical places.
 
-Pass `False` to return to ordinary grouping before changing membership.
-To dissolve the group, call `await uma.leave(leader_id)`. A follower that
-cannot reconnect can be released with `await uma.leave(follower_id)`.
+Use `await uma.join(representative_id, playback_leader_id)` to move the room.
+The destination can be a standalone speaker, another representative or an
+existing playback leader. The speakers complete the join even after the
+client disconnects. The client waits for the matching operation to succeed.
+After a timeout, refresh the topology before sending another edit.
+
+Use `set_volume` on any bonded member to adjust shared level and mute.
+`set_group_volume` scales the playback group while keeping rooms muted.
+`await uma.leave(representative_id)` detaches a visiting room.
+`await uma.leave(playback_leader_id)` dissolves multiroom playback.
+Both keep the bonds intact. Use `await uma.unpair(representative_id)`
+to release a bond, or `await uma.release_orphan(member_id)` to release one
+disconnected member when its representative is unavailable. On an independent
+bond `set_single_speaker(leader_id, False)` restores ordinary grouping.
 
 ## Playout latency
 

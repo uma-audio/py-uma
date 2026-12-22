@@ -183,7 +183,7 @@ async def test_device_samples_follow_their_catalog_and_clear_missing_readings():
                 assert latest.microphone_privacy is True
                 assert latest.catalog.catalog_revision == 42
                 assert latest.values == {"amp_temperature": 21}
-            released, _ = await peer.subscribe()
+            released, _ = await peer.subscribe(conductor.PLAYER_TOPICS)
             assert released.session == session
 
 
@@ -459,13 +459,13 @@ async def test_first_sample_budget_includes_grant_and_catalog_and_releases_topic
             async with aclosing(client.watch_speaker(peer.node_id, timeout=0.3)) as updates:
                 pending = asyncio.create_task(anext(updates))
                 requested, address = await peer.subscribe(
-                    conductor.STATE_TOPICS | DiagnosticTopic.DEVICE
+                    conductor.PLAYER_TOPICS | DiagnosticTopic.DEVICE
                 )
                 await asyncio.sleep(0.13)
                 peer.accept(
                     address,
                     requested.session,
-                    topics=conductor.STATE_TOPICS | DiagnosticTopic.DEVICE,
+                    topics=conductor.PLAYER_TOPICS | DiagnosticTopic.DEVICE,
                 )
                 if reply == "bad_request":
                     await answer(peer, "speaker_info", b"", status=control.ACK_STATUS_BAD_REQUEST)
@@ -483,7 +483,7 @@ async def test_first_sample_budget_includes_grant_and_catalog_and_releases_topic
                     async with asyncio.timeout(0.24):
                         with pytest.raises(NodeUnavailable):
                             await pending
-                released, _ = await peer.subscribe()
+                released, _ = await peer.subscribe(conductor.PLAYER_TOPICS)
                 assert released.session == session
 
 
