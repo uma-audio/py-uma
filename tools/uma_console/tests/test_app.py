@@ -193,7 +193,7 @@ async def test_pilot_discovers_connects_controls_and_releases():
                 await click("stop-diagnostics")
                 await until(lambda: "Feed stopped." in displayed("diagnostics"))
                 await until(
-                    lambda: follower._sessions.get(address, (None, None))[1] == conductor.STATE_TOPICS
+                    lambda: follower._sessions.get(address, (None, None))[1] == conductor.PLAYER_TOPICS
                 )
 
                 await tab("group")
