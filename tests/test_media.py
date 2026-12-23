@@ -132,6 +132,7 @@ class MediaPeer(Peer):
         self.clients = {}
         self.last_rpc = {}
         self.omit_acks = set()
+        self.busy_announcements = 0
         self.wire_requests = []
         self.update_requested = asyncio.Event()
         self.update_keepalive = asyncio.Event()
@@ -161,6 +162,11 @@ class MediaPeer(Peer):
                 self.wire_requests.append(request)
                 action = bridge.DeviceCommand.FromString(request.application)
                 action_name = action.WhichOneof("action")
+                if action_name == "play_announcement" and self.busy_announcements:
+                    # The endpoint refuses this copy without executing or caching it.
+                    self.busy_announcements -= 1
+                    self.ack(address, request.request_id, status=wire.ACK_STATUS_BUSY)
+                    continue
                 if action_name == "check_for_updates":
                     self.update_requested.set()
                     if not self.update_keepalive.is_set():
@@ -305,6 +311,52 @@ async def test_routing_refreshes_once_and_announcement_remains_physical():
             await client.pause_music(clip)
         assert (await client.stop_media(music)).state is MediaState.CANCELLED
         assert (await client.stop_media(clip)).state is MediaState.FINISHED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("occupied", [False, True])
+async def test_busy_announcement_retries_the_same_rpc_until_a_definitive_reply(occupied):
+    async with lan() as (client, first, second, _):
+        first.busy_announcements = 2
+        if occupied:
+            first.board.history["current"] = Operation("play_announcement", CLIP, 35)
+
+        def delayed_busy(peer, action):
+            # A duplicate BUSY may arrive just before the final Ack for the same ID.
+            if action == "play_announcement":
+                peer.ack(
+                    next(iter(peer.clients)),
+                    peer.wire_requests[-1].request_id,
+                    status=wire.ACK_STATUS_BUSY,
+                )
+
+        first.board.before_action = delayed_busy
+        start = client.announce(first.node_id, CLIP, gain=35)
+        if occupied:
+            with pytest.raises(CommandRejected) as refused:
+                await start
+            assert (refused.value.status, refused.value.device_error) == (AckStatus.FAILED, 259)
+            assert first.board.starts == []
+        else:
+            clip = await start
+            assert first.board.starts == [clip.operation_id]
+            assert first.board.history[clip.operation_id].gain == 35
+        assert first.wire_requests == [first.wire_requests[0]] * 3
+        assert len(first.board.executions) == 1
+        assert not second.wire_requests
+
+
+@pytest.mark.asyncio
+async def test_busy_announcement_preserves_time_for_status_readback():
+    async with lan() as (client, first, _, _):
+        first.busy_announcements = 100
+        with pytest.raises(CommandUncertain) as unresolved:
+            await client.announce(first.node_id, CLIP, timeout=0.7)
+        operation = unresolved.value.operation
+        assert first.board.executions == [("media_status", operation.operation_id)]
+        assert first.board.starts == []
+        assert len(first.wire_requests) >= 3
+        assert all(rpc == first.wire_requests[0] for rpc in first.wire_requests[:-1])
 
 
 @pytest.mark.asyncio
@@ -548,18 +600,24 @@ async def test_definitive_refusal_never_retries_without_new_state_or_more_than_o
 
 
 @pytest.mark.asyncio
-async def test_cancelled_inflight_start_is_confirmed_with_the_original_acceptor():
+@pytest.mark.parametrize("action", ["play_music", "play_announcement"])
+async def test_cancelled_inflight_start_is_confirmed_with_the_original_acceptor(action):
     async with lan() as (client, first, second, _):
         started = asyncio.Event()
-        first.omit_acks.add("play_music")
+        first.omit_acks.add(action)
+        if action == "play_announcement":
+            first.busy_announcements = 1
+            submit, url = client.announce, CLIP
+        else:
+            submit, url = client.play_music, URL
 
-        def set_started(peer, action):
-            if action == "play_music":
+        def set_started(peer, received):
+            if received == action:
                 started.set()
 
         first.board.before_action = set_started
         starting = asyncio.create_task(
-            client.play_music(first.node_id, URL, operation_id="cancelled-call", timeout=0.6)
+            submit(first.node_id, url, operation_id="cancelled-call", timeout=0.8)
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         starting.cancel()
@@ -568,11 +626,11 @@ async def test_cancelled_inflight_start_is_confirmed_with_the_original_acceptor(
         first.leader_id = second.node_id
         first.publish()
 
-        operation = await client.play_music(first.node_id, URL, operation_id="cancelled-call")
+        operation = await submit(first.node_id, url, operation_id="cancelled-call")
         assert operation.node_id == first.node_id
         assert first.board.executions == [
             ("media_status", "cancelled-call"),
-            ("play_music", "cancelled-call"),
+            (action, "cancelled-call"),
             ("media_status", "cancelled-call"),
         ]
         assert second.board.executions == []
