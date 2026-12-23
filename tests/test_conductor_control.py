@@ -1,6 +1,6 @@
 """Tests for the control-channel client (needs the protobuf package).
 
-The codec tests run anywhere. The interop tests run the C++ endpoint over a fake node
+The codec tests run anywhere. The interop tests run the C++ endpoint over fake and real nodes
 (`tests/interop/control_fixture.cpp`, path in CONDUCTOR_CONTROL_FIXTURE, set by ctest).
 Set CONDUCTOR_CONTROL_FIXTURE_REQUIRED=1 to fail interop when the path is missing.
 """
@@ -13,6 +13,7 @@ import threading
 import time
 import types
 import unittest
+from functools import cached_property
 from unittest import mock
 
 from py_uma import conductor as cc
@@ -77,10 +78,12 @@ class Codec(unittest.TestCase):
                     "set_group_input_order": cc.command_set_group_input_order(1, [(7, 2)]),
                     "set_single_speaker": cc.command_set_single_speaker(True),
                     "edit_group": cc.command_edit_group("detach", 1, 2),
+                    "set_group_name": cc.command_set_group_name("bond", 2, "Room"),
                     "application": cc.command_application(b"\x08\x01")}
         self.assertEqual(set(builders), set(cc.COMMAND_KINDS))  # a builder for every kind
         self.assertEqual(builders["set_source_latency"][0], 12)
         self.assertEqual(builders["set_single_speaker"][0], 13)
+        self.assertEqual(builders["set_group_name"][0], 16)
         for name, (kind, arguments) in builders.items():
             self.assertEqual(kind, cc.COMMAND_KINDS[name])
             datagram = cc.encode_command(1, 99, kind, arguments)
@@ -117,6 +120,64 @@ class Codec(unittest.TestCase):
         # A kind the schema does not know is still sent, as an unknown field.
         unknown = pb.Command.FromString(cc.encode_command(1, 7, 0x55, b"")[16:])
         self.assertIsNone(unknown.WhichOneof("kind"))
+
+    def test_scoped_name_command_requires_explicit_name_and_revision(self):
+        full = "x" * 27 + "🎶"
+        _, body = cc.command_set_group_name("playback", 0xFFFFFFFF, "\ufeff\t" + full + "\u2007 ")
+        self.assertEqual(pb.SetGroupName.FromString(body), pb.SetGroupName(
+            scope=pb.GROUP_NAME_SCOPE_PLAYBACK, revision=0xFFFFFFFF, name=full,
+        ))
+        for blank in ("", " \u3000\n"):
+            clear = pb.SetGroupName.FromString(cc.command_set_group_name("bond", 1, blank)[1])
+            self.assertEqual(clear.scope, pb.GROUP_NAME_SCOPE_BOND)
+            self.assertTrue(clear.HasField("name"))
+            self.assertEqual(clear.name, "")
+        for scope in ("", "unspecified", "group", 1, None):
+            with self.assertRaises(ValueError):
+                cc.command_set_group_name(scope, 1, "")
+        for revision in (None, False, True, 1.0, -1, 0, 2**32):
+            with self.assertRaises(ValueError):
+                cc.command_set_group_name("playback", revision, "")
+        for name in (None, b"", full + "a", "a\x00b", "a\nb", "\x1c", "\x7f", "\ud800", "\ufffe", "\uffff"):
+            with self.assertRaises(ValueError):
+                cc.command_set_group_name("bond", 1, name)
+
+    def test_topology_names_require_valid_canonical_text_and_an_owner(self):
+        report = pb.GroupTopology(
+            sequence=7, revision=19, leader_id=1, leader_instance=8, representative=1,
+            members=[1, 2], capacity=3,
+            playback=[pb.GroupPeer(id=1, representative=1), pb.GroupPeer(id=2, representative=1),
+                      pb.GroupPeer(id=3)],
+        )
+
+        def decode(sender=1):
+            return cc.decode_group_topology(sender, report.SerializeToString())
+
+        _, unnamed = decode()
+        self.assertIsNone(unnamed.group_name)
+        self.assertIsNone(unnamed.bond_name)
+        report.group_name = "Downstairs"
+        report.bond_name = "x" * 27 + "🎶"
+        sequence, both = decode()
+        self.assertEqual(sequence, 7)
+        self.assertEqual((both.group_name, both.bond_name), ("Downstairs", report.bond_name))
+        for field in ("group_name", "bond_name"):
+            saved = getattr(report, field)
+            for bad in ("", " ", " padded", "label\u00a0", "é" * 16, "a\x00b", "a\nb", "\x7f", "\uffff"):
+                setattr(report, field, bad)
+                self.assertIsNone(decode(), (field, bad))
+            setattr(report, field, saved)
+        self.assertIsNone(cc.decode_group_topology(1, report.SerializeToString() + b"\x62\x01\xff"))
+        del report.playback[-1]
+        report.free_slots = 1
+        self.assertIsNone(decode())  # only the local bond survives
+        report.leader_id = 3
+        report.free_slots = 0
+        report.ClearField("playback")
+        self.assertIsNone(decode())  # the representative cannot name the host's playback
+        report.ClearField("group_name")
+        self.assertEqual(decode()[1].bond_name, report.bond_name)
+        self.assertIsNone(decode(2))  # another member cannot publish the bond name
 
     def test_topics(self):
         self.assertEqual(cc.topics_of("node, monitor"), 0x21)
@@ -810,20 +871,25 @@ class CallbackFailure(unittest.TestCase):
 )
 class Interop(unittest.TestCase):
     def setUp(self):
-        path = os.environ.get("CONDUCTOR_CONTROL_FIXTURE")
-        self.assertTrue(path, "CONDUCTOR_CONTROL_FIXTURE must point to the native fixture")
-        self.fixture = subprocess.Popen([path], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, text=True)
-        self.port = int(self.fixture.stdout.readline().split()[1])
         self.logs = []
         self.client = cc.ControlClient(bind_address="127.0.0.1", on_log=lambda _, log: self.logs.append(log))
-        self.client.watch("127.0.0.1", self.port)
+        self.addCleanup(self.client.close)
 
-    def tearDown(self):
-        self.client.close()
-        self.fixture.stdin.close()
-        self.fixture.wait(timeout=5)
-        self.fixture.stdout.close()
+    def start_fixture(self, *args):
+        path = os.environ.get("CONDUCTOR_CONTROL_FIXTURE")
+        self.assertTrue(path, "CONDUCTOR_CONTROL_FIXTURE must point to the native fixture")
+        process = subprocess.Popen([path, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait, timeout=5)
+        self.addCleanup(process.stdin.close)
+        return process
+
+    @cached_property
+    def port(self):
+        self.fixture = self.start_fixture()
+        port = int(self.fixture.stdout.readline().split()[1])
+        self.client.watch("127.0.0.1", port)
+        return port
 
     def state(self, predicate=None):
         state = self.client.wait_for_state("127.0.0.1", self.port, 3.0, predicate)
@@ -842,6 +908,59 @@ class Interop(unittest.TestCase):
         while not condition():
             self.assertLess(time.monotonic(), deadline, f"no {what}")
             time.sleep(0.05)
+
+    def test_real_nodes_share_group_and_bond_names_across_clients_and_restart(self):
+        host = "127.0.0.1"
+        leader = self.start_fixture("--node", "1")
+        follower = self.start_fixture("--node", "2")
+        control, audio = map(int, leader.stdout.readline().split()[1:])
+        other = int(follower.stdout.readline().split()[1])
+        second = cc.ControlClient(bind_address=host)
+        self.addCleanup(second.close)
+        a = self.client.watch(host, control, cc.PLAYER_TOPICS, expected_node_id=1)
+        b = second.watch(host, control, cc.PLAYER_TOPICS, expected_node_id=1)
+        mate = self.client.watch(host, other, cc.PLAYER_TOPICS, expected_node_id=2)
+        self.wait(lambda: all(s.topology and s.state for s in (a, b, mate)), "initial snapshots")
+
+        def send(client, command, port=control, expected="ok"):
+            result = client.command(host, port, *command)
+            self.assertEqual(result["status"], expected, result)
+
+        send(self.client, cc.command_join(host, audio), other)
+        self.wait(lambda: len(a.topology.playback) == 2 and mate.topology.leader_id == 1, "join")
+        revision = a.topology.revision
+        send(self.client, cc.command_set_group_name("playback", revision, "  Café  "))
+        self.wait(lambda: a.topology.group_name == b.topology.group_name == "Café", "shared name")
+        send(second, cc.command_set_group_name("playback", revision, "Stale"), expected="stale_revision")
+        send(self.client, cc.command_set_group_name("playback", mate.topology.revision, "Wrong"), other,
+             "not_supported")
+        for invalid in (None, "Broken\0name", "é" * 16):
+            body = pb.SetGroupName(scope=pb.GROUP_NAME_SCOPE_PLAYBACK, revision=b.topology.revision,
+                                   name=invalid)
+            send(second, (16, body.SerializeToString()), expected="bad_request")
+
+        send(self.client, cc.command_set_single_speaker(True))
+        self.wait(lambda: a.topology.bond_name == b.topology.bond_name == "Café"
+                  and mate.topology.representative == 1, "transfer to bond")
+        self.assertIsNone(b.topology.group_name)
+        self.assertIsNone(mate.topology.bond_name)
+        send(second, cc.command_set_group_name("bond", b.topology.revision, "Living Room"))
+        self.wait(lambda: a.topology.bond_name == "Living Room", "bond rename")
+
+        self.client.close()
+        second.close()
+        for process in (leader, follower):
+            process.stdin.write("restart\n")
+            process.stdin.flush()
+        for process, port in ((leader, control), (follower, other)):
+            self.assertEqual(int(process.stdout.readline().split()[1]), port)
+        fresh = cc.ControlClient(bind_address=host)
+        self.addCleanup(fresh.close)
+        room = fresh.watch(host, control, cc.PLAYER_TOPICS, expected_node_id=1)
+        self.wait(lambda: room.state and room.topology and room.topology.bond_name == "Living Room",
+                  "saved name on fresh client")
+        send(fresh, cc.command_set_group_name("bond", room.topology.revision, ""))
+        self.wait(lambda: room.topology.bond_name is None, "cleared name")
 
     def test_subscribes_and_decodes_the_whole_state(self):
         # The counters come with Debug, once a second.

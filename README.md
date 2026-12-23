@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/96a1d5c3eae6a3273d535ac2343b523f188bbec8/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/bde2d5bc2684af550c5fe48596ab5cdc407ebaab/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`. A
 conflicting version for the same speaker and control address disables that
@@ -220,6 +220,18 @@ true on every bonded device even while another room leads playback. Each
 On a leader, group the physical `playback` entries by `representative` (or
 `node_id` for a standalone) to show one control per room. `free_slots` counts
 unreserved physical places.
+
+Read `topology.group_name` on the playback leader and `topology.bond_name` on
+the bond representative, even while that room follows another leader. One
+speaker can report both. An absent custom name reads as `None`.
+
+With the synchronous `py_uma.conductor` client, watch the owner with
+`PLAYER_TOPICS` and use its current topology revision. For example, pass
+`*command_set_group_name("bond", topology.revision, "Living Room")` to
+`ControlClient.command` after the address and control port. Use `"playback"`
+for a group. Names allow 31 UTF-8 bytes after trimming. An empty string clears
+the name. An `ok` acknowledges runtime acceptance. Confirm the value in
+`Subscription.topology` and review any changes before retrying a stale edit.
 
 Use `await uma.join(representative_id, playback_leader_id)` to move the room.
 The destination can be a standalone speaker, another representative or an
