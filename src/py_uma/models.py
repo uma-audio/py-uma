@@ -150,7 +150,7 @@ class GroupPeer:
 
 @dataclass(frozen=True, slots=True)
 class GroupTopology:
-    """Saved bond, playback route and the last logical membership operation."""
+    """Saved bond, playback route, owner-published names and last membership operation."""
 
     revision: int
     representative: NodeId | None
@@ -162,6 +162,8 @@ class GroupTopology:
     operation: int
     status: str
     playback: tuple[GroupPeer, ...]
+    group_name: str | None = None
+    bond_name: str | None = None
 
     @property
     def has_bonds(self) -> bool:

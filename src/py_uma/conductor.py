@@ -75,6 +75,7 @@ DEFAULT_TOPICS = 0x1F  # State and Debug
 
 SUBSCRIBE_STATUS = _enum_names(pb.SubscribeStatus, "SUBSCRIBE_STATUS_")
 GROUP_ACTIONS = _enum_names(pb.GroupAction, "GROUP_ACTION_")
+GROUP_NAME_SCOPES = _enum_names(pb.GroupNameScope, "GROUP_NAME_SCOPE_")
 GROUP_OPERATIONS = _enum_names(pb.GroupOperation, "GROUP_OPERATION_")
 ACK_STATUS = _enum_names(pb.AckStatus, "ACK_STATUS_")
 # A command's kind is its field number in Command's oneof.
@@ -214,7 +215,7 @@ def _parse(message_class, payload: bytes):
     message = message_class()
     try:
         message.ParseFromString(payload)
-    except DecodeError:
+    except (DecodeError, UnicodeDecodeError):
         return None
     return message if _valid_fields(message) else None
 
@@ -369,6 +370,36 @@ def command_edit_group(action: str, operation: int, revision: int, *,
     return COMMAND_KINDS["edit_group"], edit.SerializeToString()
 
 
+# Unicode White_Space plus U+FEFF. Python's default strip also removes U+001C … U+001F.
+_NAME_WHITESPACE = (
+    "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _group_name(name: str) -> str | None:
+    if not isinstance(name, str):
+        return None
+    name = name.strip(_NAME_WHITESPACE)
+    if (any(ord(c) < 32 or c in "\x7f\ufffe\uffff" or "\ud800" <= c <= "\udfff" for c in name)
+            or len(name.encode("utf-8")) > 31):
+        return None
+    return name
+
+
+def command_set_group_name(scope: str, revision: int, name: str) -> tuple[int, bytes]:
+    """Name playback or a bond at the owner's topology revision. Blank clears the name."""
+    if scope not in ("playback", "bond"):
+        raise ValueError("scope must be playback or bond")
+    if type(revision) is not int or not 1 <= revision <= 0xFFFFFFFF:
+        raise ValueError("a nonzero 32-bit topology revision is required")
+    trimmed = _group_name(name)
+    if trimmed is None:
+        raise ValueError("group names must be valid speaker text of at most 31 UTF-8 bytes")
+    setting = pb.SetGroupName(scope=GROUP_NAME_SCOPES.index(scope), revision=revision, name=trimmed)
+    return COMMAND_KINDS["set_group_name"], setting.SerializeToString()
+
+
 def command_join(address: str, port: int) -> tuple[int, bytes]:
     leader = pb.Endpoint(address=int.from_bytes(socket.inet_aton(address), "big"), port=port)
     return COMMAND_KINDS["join"], pb.Join(leader=leader).SerializeToString()
@@ -499,11 +530,22 @@ def decode_group_topology(sender: int, payload: bytes) -> tuple[int, GroupTopolo
             return None
     elif rooms or message.free_slots:
         return None
+    if message.HasField("group_name") and (
+        message.leader_id != sender or not any((rep or peer) != sender for peer, rep in rooms.items())
+        or not message.group_name or _group_name(message.group_name) != message.group_name
+    ):
+        return None
+    if message.HasField("bond_name") and (
+        message.representative != sender
+        or not message.bond_name or _group_name(message.bond_name) != message.bond_name
+    ):
+        return None
     return message.sequence, GroupTopology(
         message.revision, message.representative or None, members, message.leader_id or None,
         message.leader_instance, message.capacity, message.free_slots, message.operation,
         _name(GROUP_OPERATIONS, message.status),
         tuple(GroupPeer(peer.id, peer.representative or None) for peer in message.playback),
+        message.group_name or None, message.bond_name or None,
     )
 
 
