@@ -33,7 +33,7 @@ CLIP = "http://player.local/clip.wav"
 class Operation:
     action: str
     url: str
-    gain: int
+    gain: int | None
     state: str = "accepted"
     position: int = 0
     error: str = ""
@@ -66,7 +66,7 @@ class MediaBoard:
 
         if is_start:
             gain = (
-                request.gain if action == "play_announcement" and request.HasField("gain") else 100
+                request.gain if action == "play_announcement" and request.HasField("gain") else None
             )
             if op is not None:
                 if (op.action, op.url, op.gain) != (action, request.url, gain):
@@ -600,8 +600,30 @@ async def test_lost_conflict_ack_cannot_confirm_changed_arguments(change):
         assert failure.value.operation.operation_id == original.operation_id
         assert failure.value.status is None and failure.value.device_error is None
         assert first.board.starts == ["bound"]
-        assert first.board.history["bound"].gain == (75 if change == "gain" else 100)
+        assert first.board.history["bound"].gain == (75 if change == "gain" else None)
         assert first.board.history["bound"].url == (CLIP if change == "gain" else URL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("gain", "changed"), [(None, 100), (100, None)])
+async def test_pending_announcement_distinguishes_omitted_gain_from_full_volume(gain, changed):
+    async with lan() as (client, first, _, _):
+
+        def drop_after_submit(peer, action):
+            if action == "play_announcement":
+                peer.omit_acks.update(("play_announcement", "media_status"))
+
+        first.board.before_action = drop_after_submit
+        with pytest.raises(CommandUncertain) as original:
+            await client.announce(first.node_id, CLIP, operation_id="clip", gain=gain, timeout=0.6)
+
+        first.omit_acks.clear()
+        with pytest.raises(CommandUncertain, match="does not identify"):
+            await client.announce(first.node_id, CLIP, operation_id="clip", gain=changed)
+        recovered = await client.announce(first.node_id, CLIP, operation_id="clip", gain=gain)
+        assert recovered == original.value.operation
+        assert first.board.starts == ["clip"]
+        assert first.board.history["clip"].gain == gain
 
 
 @pytest.mark.asyncio
