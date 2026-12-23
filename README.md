@@ -34,7 +34,7 @@ asyncio.run(main())
 The [operator console](#operator-console) is a separate, optional package.
 
 Use firmware with the
-[native speaker protocol](https://github.com/uma-audio/firmware/blob/bde2d5bc2684af550c5fe48596ab5cdc407ebaab/ESP/esp32-comms-bridge/docs/speaker-control.md).
+[native speaker protocol](https://github.com/uma-audio/firmware/blob/ddc7b9eaa73f6d59758801b73445cf711172544b/ESP/esp32-comms-bridge/docs/speaker-control.md).
 DNS-SD discovery requires Conductor audio v4 (`v=4`) and control v1 (`cv=1`).
 It reads the audio port from SRV and the control port from TXT `ctl`. A
 conflicting version for the same speaker and control address disables that
@@ -201,7 +201,7 @@ async def play_rooms(leader_id, follower_id, track_url, clip_url, *, zeroconf=No
         cleanup.push_async_callback(uma.stop_media, music)
 
         await uma.set_volume(follower_id, level=0.25, muted=False)
-        announcement = await uma.announce(follower_id, clip_url, gain=75)
+        announcement = await uma.announce(follower_id, clip_url, gain=35)
         cleanup.push_async_callback(uma.stop_media, announcement)
         async with asyncio.timeout(125):
             while True:
@@ -266,8 +266,10 @@ fragments, and the origin must serve media without redirects. The client
 preserves signed paths and queries byte for byte. Supply stereo 48 kHz, 16-bit
 native FLAC or PCM WAV for music and mono 48 kHz, 16-bit PCM WAV for
 announcements. The provider owns track selection, transcoding and seeking.
-Announcements use physical volume and mute, and can play alongside music.
-Their optional gain ranges from 0 to 100 and defaults to 100.
+Announcements can play alongside music. Set `gain` to an absolute volume from
+0 to 100, or omit it to use the speaker's local volume at playback start.
+The clip keeps that level as music volume changes. Mute silences both.
+When retrying an announcement, omit `gain` again if the first request omitted it.
 
 `play_music` submits to the current leader. `announce` submits to the selected
 physical speaker. Both return a `MediaOperation` containing its accepting node
